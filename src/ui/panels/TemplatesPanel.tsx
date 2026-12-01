@@ -5,7 +5,6 @@ import { renderFrame } from '../../engine/compositor';
 import { Icon } from '../components/Icon';
 import { allBuiltins, deleteTemplate, exportTemplate, fillSlotsWithFiles, fillSlotWith, importTemplate, saveProjectAsTemplate, savedTemplates, useTemplate } from '../library';
 import { useApp } from '../store';
-import { QuizMaker } from '../QuizMaker';
 
 const thumbs = new Map<string, string>();
 
@@ -87,13 +86,12 @@ export function TemplatesPanel() {
   const importRef = useRef<HTMLInputElement>(null);
   const refresh = () => savedTemplates().then(setMine);
   useEffect(() => { void refresh(); }, []);
-  const [quiz, setQuiz] = useState(false);
+  const setQuiz = useApp((s) => s.setQuizOpen);
   const builtins = allBuiltins();
   const cats = [...new Set(builtins.map((b) => b.category))];
 
   return (
     <>
-      {quiz && <QuizMaker onClose={() => setQuiz(false)} />}
       {project && (
         <div className="ai-card quiz-card">
           <h4><Icon name="templates" size={16} /><span>Quiz maker</span></h4>

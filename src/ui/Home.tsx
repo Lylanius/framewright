@@ -22,7 +22,7 @@ function ago(ts: number): string {
 }
 
 export function Home() {
-  const { summaries, storageOk, refreshSummaries, newProject, openProject, openProjectFile, duplicateProject, renameProject, removeProject } = useApp();
+  const { summaries, storageOk, refreshSummaries, newProject, openProject, openProjectFile, duplicateProject, renameProject, removeProject, quizFirst, setQuizFirst, newQuizProject } = useApp();
   const [custom, setCustom] = useState({ w: 1080, h: 1920, fps: 30 });
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
   const [renaming, setRenaming] = useState<string | null>(null);
@@ -38,6 +38,29 @@ export function Home() {
     void newProject(name, { ...size, fps, background: '#000000', sampleRate: 48000 });
   };
   const shown = summaries.filter((s) => s.name.toLowerCase().includes(filter.toLowerCase()));
+  const formats = (
+    <>
+      <div className="preset-grid">
+        {FORMAT_PRESETS.map((p) => (
+          <button key={p.id} className="preset" onClick={() => void newProject(`${p.label} project`, settingsFromPreset(p))}>
+            <span className="frame" style={ratioBox(p.width, p.height)} />
+            <strong>{p.label}</strong>
+            <small>{p.width}×{p.height} · {p.ratio} · {p.fps}fps</small>
+          </button>
+        ))}
+      </div>
+      <div className="custom-row" style={{ marginTop: 14 }}>
+        <label className="field"><span>Width</span><input className="input mono" type="number" value={custom.w} min={16} max={7680} onChange={(e) => setCustom({ ...custom, w: +e.target.value })} /></label>
+        <label className="field"><span>Height</span><input className="input mono" type="number" value={custom.h} min={16} max={7680} onChange={(e) => setCustom({ ...custom, h: +e.target.value })} /></label>
+        <label className="field"><span>Frame rate</span>
+          <select className="input" value={custom.fps} onChange={(e) => setCustom({ ...custom, fps: +e.target.value })}>
+            {FPS_OPTIONS.map((f) => <option key={f} value={f}>{f} fps</option>)}
+          </select>
+        </label>
+        <button className="btn" onClick={() => start('Custom project', custom.w, custom.h, custom.fps)}><Icon name="plus" size={16} />Custom size</button>
+      </div>
+    </>
+  );
 
   return (
     <main className="home">
@@ -51,6 +74,9 @@ export function Home() {
         </div>
         <div style={{ flex: 1 }} />
         <span className="privacy-pill" title="Projects and media are stored in this browser. Nothing is uploaded."><Icon name="device" size={14} />Everything stays on this device</span>
+        <label className="btn quiz-first-toggle" title="Leads with the Quiz maker and tucks every other editing tool behind “More tools”. Nothing is removed.">
+          <input type="checkbox" checked={quizFirst} onChange={(e) => setQuizFirst(e.target.checked)} />Quiz-first
+        </label>
         <button className="btn kids-entry" onClick={() => setKids(true)}><span aria-hidden>🧸</span>Kids Studio</button>
         <button className="btn" onClick={() => usePublish.getState().setOpen(true)}><Icon name="history" size={16} />Post planner</button>
         <button className="btn" onClick={() => fileRef.current?.click()}><Icon name="folderOpen" size={16} />Open project file</button>
@@ -73,26 +99,26 @@ export function Home() {
         <div className="notice"><Icon name="warning" size={18} /><div>This browser is blocking local storage, so projects will only last until you close the page. Use <b>Save project file</b> in the editor to keep your work.</div></div>
       )}
 
-      <h2>New project</h2>
-      <div className="preset-grid">
-        {FORMAT_PRESETS.map((p) => (
-          <button key={p.id} className="preset" onClick={() => void newProject(`${p.label} project`, settingsFromPreset(p))}>
-            <span className="frame" style={ratioBox(p.width, p.height)} />
-            <strong>{p.label}</strong>
-            <small>{p.width}×{p.height} · {p.ratio} · {p.fps}fps</small>
-          </button>
-        ))}
-      </div>
-      <div className="custom-row" style={{ marginTop: 14 }}>
-        <label className="field"><span>Width</span><input className="input mono" type="number" value={custom.w} min={16} max={7680} onChange={(e) => setCustom({ ...custom, w: +e.target.value })} /></label>
-        <label className="field"><span>Height</span><input className="input mono" type="number" value={custom.h} min={16} max={7680} onChange={(e) => setCustom({ ...custom, h: +e.target.value })} /></label>
-        <label className="field"><span>Frame rate</span>
-          <select className="input" value={custom.fps} onChange={(e) => setCustom({ ...custom, fps: +e.target.value })}>
-            {FPS_OPTIONS.map((f) => <option key={f} value={f}>{f} fps</option>)}
-          </select>
-        </label>
-        <button className="btn" onClick={() => start('Custom project', custom.w, custom.h, custom.fps)}><Icon name="plus" size={16} />Custom size</button>
-      </div>
+      {quizFirst ? (
+        <>
+          <section className="quiz-hero" aria-label="Make a quiz video">
+            <div className="grow">
+              <h1>Make a quiz video</h1>
+              <p>Who’s that Pokémon?, Spot the real shiny, Spot the fake shiny, Odd one out and Detail detective — built as a 9:16 video for TikTok, Shorts and Reels.</p>
+            </div>
+            <button className="btn primary lg" onClick={() => void newQuizProject()}><Icon name="quiz" size={20} />New quiz video</button>
+          </section>
+          <details className="more-formats">
+            <summary>Start a different kind of video</summary>
+            {formats}
+          </details>
+        </>
+      ) : (
+        <>
+          <h2>New project</h2>
+          {formats}
+        </>
+      )}
 
       <div className="row" style={{ marginTop: 32, marginBottom: 12 }}>
         <h2 style={{ margin: 0, flex: 1 }}>Your projects</h2>
@@ -102,7 +128,7 @@ export function Home() {
       </div>
       <SyncPanel />
       {shown.length === 0 ? (
-        <div className="empty-note">{summaries.length ? 'No projects match that search.' : 'No projects yet. Pick a format above to start editing — your work saves automatically on this device.'}</div>
+        <div className="empty-note">{summaries.length ? 'No projects match that search.' : quizFirst ? 'No projects yet. Tap “New quiz video” to make your first one — it saves automatically on this device.' : 'No projects yet. Pick a format above to start editing — your work saves automatically on this device.'}</div>
       ) : (
         <div className="project-grid">
           {shown.map((s) => (

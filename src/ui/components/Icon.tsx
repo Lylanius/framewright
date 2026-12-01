@@ -66,6 +66,8 @@ const P: Record<string, string> = {
   flipH: 'M12 3v18M8 7L3 12l5 5zM16 7l5 5-5 5z',
   flipV: 'M3 12h18M7 8l5-5 5 5zM7 16l5 5 5-5z',
   info: 'M12 3a9 9 0 100 18 9 9 0 000-18zM12 11v6M12 7.5h.01',
+  quiz: 'M12 3a9 9 0 100 18 9 9 0 000-18zM9.5 9.5a2.5 2.5 0 114 2c-1 .6-1.5 1.2-1.5 2.2M12 17h.01',
+  tools: 'M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0M14 4v4M8 10v4M16 16v4',
   grip: 'M9 6h.01M15 6h.01M9 12h.01M15 12h.01M9 18h.01M15 18h.01',
   history: 'M3 12a9 9 0 103-6.7L3 8M3 3v5h5M12 7v5l3 3',
   image: 'M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4M15.5 8.5h.01',

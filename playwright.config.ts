@@ -13,6 +13,9 @@ export default defineConfig({
     baseURL: 'http://localhost:4173',
     launchOptions: { executablePath, args: ['--autoplay-policy=no-user-gesture-required', '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', '--auto-accept-this-tab-capture', '--auto-select-tab-capture-source-by-title=Framewright'] },
     trace: 'retain-on-failure',
+    // Most tests drive the full editor, so they start with quiz-first mode off
+    // (tests/e2e/quiz-first.spec.ts checks the default, which is on).
+    storageState: { cookies: [], origins: [{ origin: 'http://localhost:4173', localStorage: [{ name: 'fw:quizFirst', value: 'false' }] }] },
   },
   webServer: {
     command: 'npm run build && npx vite preview --port 4173 --strictPort',

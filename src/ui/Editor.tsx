@@ -7,7 +7,8 @@ import { ExportDialog } from './ExportDialog';
 import { RecorderDialog } from './Recorder';
 import { popOutPreview } from './popout';
 import { Inspector } from './Inspector';
-import { PanelContent, PANELS, Rail, SidePanel } from './panels/SidePanel';
+import { PanelContent, PANELS, Rail, SidePanel, usePanel } from './panels/SidePanel';
+import { QuizMaker } from './QuizMaker';
 import { Preview } from './Preview';
 import { usePublish } from './publisher/pubStore';
 import { useApp } from './store';
@@ -25,7 +26,7 @@ function SaveBadge() {
 function TopBar() {
   useEffect(() => { renderCache.enabled = prefs.get('bgRender', true); }, []);
   const project = useApp((s) => s.project)!;
-  const { closeProject, apply, undo, redo, history, setExportOpen, exportProjectFile, toast, setShortcutsOpen } = useApp();
+  const { closeProject, apply, undo, redo, history, setExportOpen, exportProjectFile, toast, setShortcutsOpen, quizFirst, setQuizFirst } = useApp();
   const [menu, setMenu] = useState(false);
   const saveProjectFile = async () => {
     const json = exportProjectFile();
@@ -54,6 +55,10 @@ function TopBar() {
             <button className="btn ghost" style={{ justifyContent: 'flex-start' }} onClick={() => { useApp.getState().setRecorder('screen'); setMenu(false); }}><Icon name="camera" size={15} />Record screen / camera / voice</button>
             <button className="btn ghost desktop-only" style={{ justifyContent: 'flex-start' }} onClick={() => { popOutPreview(); setMenu(false); }}><Icon name="screen" size={15} />Pop out preview (2nd screen)</button>
             <button className="btn ghost desktop-only" style={{ justifyContent: 'flex-start' }} onClick={() => { setShortcutsOpen(true); setMenu(false); }}><Icon name="keyboard" size={15} />Keyboard shortcuts</button>
+            <label className="row" style={{ fontSize: 13, padding: '4px 12px' }} title="Shows just the Quiz maker; every other tool sits behind “More tools”. Nothing is removed.">
+              <input type="checkbox" checked={quizFirst} onChange={(e) => { setQuizFirst(e.target.checked); setMenu(false); toast(e.target.checked ? 'Quiz-first on: other tools are under “More tools”.' : 'Quiz-first off: every tool is showing.'); }} />
+              Quiz-first mode
+            </label>
             <label className="row" style={{ fontSize: 13, padding: '4px 12px' }} title="Makes light copies of 4K / 60 fps footage so the preview plays smoothly. Exports always use the originals.">
               <input type="checkbox" defaultChecked={prefs.get('proxies', true)} onChange={(e) => { prefs.set('proxies', e.target.checked); toast(e.target.checked ? 'Smooth-preview copies on for new imports.' : 'Smooth-preview copies off.'); }} />
               Smooth-preview copies for 4K
@@ -114,7 +119,7 @@ function ShortcutsDialog() {
 
 function MobileSheet() {
   const sheet = useApp((s) => s.mobileSheet);
-  const panel = useApp((s) => s.panel);
+  const panel = usePanel();
   const setSheet = useApp((s) => s.setMobileSheet);
   const start = useRef<number | null>(null);
   const ref = useRef<HTMLDivElement>(null);
@@ -146,12 +151,23 @@ function MobileSheet() {
 }
 
 function MobileTabs() {
-  const { panel, setPanel, setMobileSheet, mobileSheet, selection } = useApp();
+  const { panel, setPanel, setMobileSheet, mobileSheet, selection, quizFirst, moreTools, setMoreTools, setQuizOpen } = useApp();
+  const edit = selection.length === 1 && (
+    <button className="edit" onClick={() => setMobileSheet('inspector')}><Icon name="adjust" size={20} />Edit</button>
+  );
+  if (quizFirst && !moreTools) {
+    return (
+      <nav className="mobile-tabs few" aria-label="Tools">
+        {edit}
+        <button className="quiz-tab" onClick={() => setQuizOpen(true)}><Icon name="quiz" size={20} />Quiz maker</button>
+        <button onClick={() => setMoreTools(true)}><Icon name="tools" size={20} />More tools</button>
+      </nav>
+    );
+  }
   return (
     <nav className="mobile-tabs" aria-label="Tools">
-      {selection.length === 1 && (
-        <button className="edit" onClick={() => setMobileSheet('inspector')}><Icon name="adjust" size={20} />Edit</button>
-      )}
+      {edit}
+      {quizFirst && <button className="quiz-tab" onClick={() => setMoreTools(false)}><Icon name="quiz" size={20} />Fewer tools</button>}
       {PANELS.map((p) => (
         <button key={p.id} className={mobileSheet === 'panel' && panel === p.id ? 'on' : ''} onClick={() => { setPanel(p.id); setMobileSheet('panel'); }}>
           <Icon name={p.icon} size={20} />{p.label}
@@ -184,9 +200,11 @@ export function Editor() {
   const exportOpen = useApp((s) => s.exportOpen);
   const shortcutsOpen = useApp((s) => s.shortcutsOpen);
   const recorder = useApp((s) => s.recorder);
+  const quizOpen = useApp((s) => s.quizOpen);
+  const setQuizOpen = useApp((s) => s.setQuizOpen);
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
-      if (useApp.getState().exportOpen || useApp.getState().shortcutsOpen || useApp.getState().recorder) return;
+      if (useApp.getState().exportOpen || useApp.getState().shortcutsOpen || useApp.getState().recorder || useApp.getState().quizOpen) return;
       handleShortcut(e);
     };
     window.addEventListener('keydown', k);
@@ -219,6 +237,7 @@ export function Editor() {
       {exportOpen && <ExportDialog />}
       {shortcutsOpen && <ShortcutsDialog />}
       {recorder && <RecorderDialog />}
+      {quizOpen && <QuizMaker onClose={() => setQuizOpen(false)} />}
     </div>
   );
 }

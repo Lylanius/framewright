@@ -63,6 +63,10 @@ The embedded link is great for quick edits, but auto-captions, background remova
 
 Schedule a finished video to YouTube, Instagram and TikTok at once — shared or per-platform captions, titles and hashtags, a weekly posting queue and a calendar. In the desktop app it can post for you once you connect your accounts (your own free developer access for each platform); everywhere else it reminds you at the time with the caption copied and the video ready to share. Set-up and limits: [docs/POSTING.md](docs/POSTING.md).
 
+## Quiz-first mode
+
+On by default. The projects screen leads with a big **New quiz video** button: one tap makes a 9:16 project and opens the Quiz maker on it. In the editor, the tool bar shows just **Quiz maker** (plus **Edit** when a clip is selected) and **More tools**, which brings back every other tool; **Fewer tools** tucks them away again. Other video sizes are under “Start a different kind of video”. Nothing is removed — switch it off with the **Quiz-first** tick box on the projects screen, or from the ⋯ menu in the editor. The choice is remembered on that device.
+
 ## Kids Studio
 
 A simpler, big-button editor for children, opened from the **Kids Studio** button on the projects screen. A grown-up enters the child's name and picks a 4-number PIN; Kids Studio then stays on (even after the app is closed) until the PIN is entered — or, if it's forgotten, a two-digit long multiplication is answered.

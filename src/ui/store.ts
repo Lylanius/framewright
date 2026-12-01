@@ -6,6 +6,7 @@
  */
 import { create } from 'zustand';
 import { createProject } from '../core/defaults';
+import { FORMAT_PRESETS, settingsFromPreset } from '../core/presets';
 import { emptyHistory, record, redo as historyRedo, undo as historyUndo, type HistoryState } from '../core/history';
 import { uid } from '../core/ids';
 import { parseProject, serializeProject } from '../core/projectIO';
@@ -36,6 +37,17 @@ interface AppState {
   /** Kids Studio: the simple, big-button editor. Stays on (even after the app is closed) until a grown-up leaves it. */
   kidsMode: boolean;
   setKidsMode(on: boolean): Promise<void>;
+  /** Quiz-first: the home screen leads with "Make a quiz video" and the editor shows only the quiz tools until "More tools" is tapped. Remembered on this device. */
+  quizFirst: boolean;
+  setQuizFirst(on: boolean): void;
+  /** Quiz-first only: all the other editing tools are showing (until the project is closed). */
+  moreTools: boolean;
+  setMoreTools(on: boolean): void;
+  /** The Quiz maker window is open. */
+  quizOpen: boolean;
+  setQuizOpen(on: boolean): void;
+  /** Start a new 9:16 project and open the Quiz maker on it. */
+  newQuizProject(): Promise<void>;
   project: Project | null;
   history: HistoryState;
   selection: string[];
@@ -240,6 +252,20 @@ export const useApp = create<AppState>((set, get) => {
       if (get().project) await get().closeProject();
       set({ kidsMode: on, screen: 'home' });
     },
+    quizFirst: db.prefs.get('quizFirst', true),
+    setQuizFirst(on) {
+      db.prefs.set('quizFirst', on);
+      set({ quizFirst: on, moreTools: false, ...(on ? { panel: 'templates' as PanelId, mobileSheet: null } : {}) });
+    },
+    moreTools: false,
+    setMoreTools(moreTools) { set({ moreTools, ...(moreTools ? {} : { panel: 'templates' as PanelId, mobileSheet: null }) }); },
+    quizOpen: false,
+    setQuizOpen(quizOpen) { if (quizOpen) get().player?.pause(); set({ quizOpen }); },
+    async newQuizProject() {
+      const day = new Date().toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+      await get().newProject(`Quiz · ${day}`, settingsFromPreset(FORMAT_PRESETS[0]));
+      set({ panel: 'templates', quizOpen: true, mobileSheet: null });
+    },
     project: null,
     history: emptyHistory(),
     selection: [],
@@ -275,7 +301,7 @@ export const useApp = create<AppState>((set, get) => {
     async newProject(name, settings, extra) {
       const p0 = createProject(name, settings);
       const p = extra ? extra(p0) : p0;
-      set({ project: p, history: emptyHistory(), selection: [], selectedTransition: null, screen: 'editor', missingMedia: [], zoom: 80, panel: 'media' });
+      set({ project: p, history: emptyHistory(), selection: [], selectedTransition: null, screen: 'editor', missingMedia: [], zoom: 80, panel: get().quizFirst ? 'templates' : 'media' });
       markSessionOpen(p.id, p.name);
       useTime.getState().setTime(0);
       lastBackupAt = Date.now();
@@ -297,7 +323,7 @@ export const useApp = create<AppState>((set, get) => {
       if (!p) { get().toast('That project could not be found on this device.', 'error'); return; }
       const project = parseProject(JSON.stringify(p));
       const missing = await loadMediaBytes(project);
-      set({ project, history: emptyHistory(), selection: [], selectedTransition: null, screen: 'editor', missingMedia: missing, panel: 'media' });
+      set({ project, history: emptyHistory(), selection: [], selectedTransition: null, screen: 'editor', missingMedia: missing, panel: get().quizFirst ? 'templates' : 'media' });
       markSessionOpen(project.id, project.name);
       useTime.getState().setTime(0);
       lastBackupAt = Date.now();
@@ -323,7 +349,7 @@ export const useApp = create<AppState>((set, get) => {
       if (autosaveTimer) { clearTimeout(autosaveTimer); autosaveTimer = null; await get().saveNow(); }
       get().player?.pause();
       markSessionClosed();
-      set({ screen: 'home', project: null, selection: [], history: emptyHistory(), exportOpen: false });
+      set({ screen: 'home', project: null, selection: [], history: emptyHistory(), exportOpen: false, quizOpen: false, moreTools: false, mobileSheet: null });
       await get().refreshSummaries();
     },
 

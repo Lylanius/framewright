@@ -235,8 +235,11 @@ export function PanelContent({ id }: { id: PanelId }) {
   }
 }
 
+/** The panel showing: in quiz-first mode (other tools tucked away) it's always the quiz/templates one. */
+export const usePanel = () => useApp((s) => (s.quizFirst && !s.moreTools ? 'templates' : s.panel));
+
 export function SidePanel() {
-  const panel = useApp((s) => s.panel);
+  const panel = usePanel();
   const def = PANELS.find((p) => p.id === panel)!;
   return (
     <aside className="panel" aria-label={`${def.label} panel`}>
@@ -247,8 +250,17 @@ export function SidePanel() {
 }
 
 export function Rail() {
-  const panel = useApp((s) => s.panel);
+  const panel = usePanel();
   const setPanel = useApp((s) => s.setPanel);
+  const { quizFirst, moreTools, setMoreTools, setQuizOpen } = useApp();
+  if (quizFirst && !moreTools) {
+    return (
+      <nav className="rail" aria-label="Tools">
+        <button className="on" onClick={() => setQuizOpen(true)} title="Open the Quiz maker"><Icon name="quiz" size={19} /><span>Quiz</span></button>
+        <button onClick={() => setMoreTools(true)} title="Show all the other editing tools"><Icon name="tools" size={19} /><span>More tools</span></button>
+      </nav>
+    );
+  }
   return (
     <nav className="rail" aria-label="Tools">
       {PANELS.map((p) => (
@@ -258,6 +270,7 @@ export function Rail() {
           {p.todo && <span className="todo-dot" />}
         </button>
       ))}
+      {quizFirst && <button onClick={() => setMoreTools(false)} title="Back to just the quiz tools"><Icon name="quiz" size={19} /><span>Fewer tools</span></button>}
     </nav>
   );
 }
