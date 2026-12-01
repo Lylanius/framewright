@@ -719,3 +719,13 @@ canvas.curves { width: 100%; max-width: 240px; aspect-ratio: 1; border-radius: 6
 .shiny-name.real { color: #00e676; font-weight: 700; }
 .shiny-answer { font-size: 12px; color: var(--muted); }
 .shiny-answer b { color: #00e676; }
+
+/* Four-picture rounds: fill in by Pokédex number */
+.dex-row { display: flex; flex-direction: column; gap: 4px; }
+.dex-title { font-size: 12px; color: var(--muted); }
+.dex-inputs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)) auto; gap: 6px; align-items: end; }
+.dex-inputs.one { grid-template-columns: minmax(0, 120px) auto; justify-content: start; }
+.dex-field { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.dex-field span { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dex-field .input { width: 100%; min-width: 0; text-align: center; }
+.dex-inputs.one .dex-field span { display: none; }

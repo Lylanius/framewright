@@ -18,11 +18,17 @@ export interface QuizRound {
   correct: number;
   /** 'zoom' mode: the point to zoom in on, as fractions of the picture (0..1). Defaults to the centre. */
   focus?: { x: number; y: number };
-  /** Spot-the-shiny rounds: the four pictures in the order shown (A, B, C, D); `correct` is the real shiny. */
+  /** Four-picture rounds (spot the shiny, odd one out): the pictures in the order shown (A, B, C, D); `correct` is the winner. */
   variants?: MediaItem[];
+  /** Odd one out: a short line shown with the winning card at the reveal, e.g. "ONLY DRAGON-TYPE". */
+  note?: string;
   /** 'zoom' mode: this round's own zoom (overrides the quiz-wide setting). */
   zoom?: number;
 }
+
+export type QuizKind = 'guess' | 'shiny' | 'odd';
+/** Quiz types laid out as four picture cards. */
+export const isGridKind = (k?: QuizKind) => k === 'shiny' || k === 'odd';
 
 export interface QuizOptions {
   title: string;
@@ -41,8 +47,8 @@ export interface QuizOptions {
   introSeconds: number;
   /** Sound under the intro title: an original dramatic sting, a plain boom, or none. */
   introSound: 'sting' | 'boom' | 'none';
-  /** 'guess' = who's that? (one picture, text answers). 'shiny' = spot the real shiny (four pictures A–D). */
-  kind?: 'guess' | 'shiny';
+  /** 'guess' = who's that? (one picture, text answers). 'shiny' = spot the real shiny, 'odd' = odd one out (both four pictures A–D). */
+  kind?: QuizKind;
   /** Line under the intro title: the round number, your own words, or nothing. */
   introSub: 'round' | 'custom' | 'none';
   introText: string;
@@ -63,8 +69,22 @@ export const DEFAULT_QUIZ: Omit<QuizOptions, 'sounds'> = {
 };
 
 export const SHINY_TITLE = 'SPOT THE\nREAL SHINY!';
+export const ODD_TITLE = 'ODD ONE OUT!';
 export const SHINY_GREEN = '#00E676';
 const LETTERS = ['A)', 'B)', 'C)', 'D)'];
+/**
+ * Odd one out's reveal note: a navy pill with a green edge and white capitals,
+ * a little wider than the card so a few words fit on one line.
+ */
+export function revealNoteStyle(note: string, tile: number, W: number): Partial<TextStyle> {
+  const size = Math.round(tile * (note.length > 18 ? 0.085 : 0.1));
+  return {
+    content: note, fontFamily: 'Archivo Black', fontSize: size, color: '#ffffff', uppercase: true, lineHeight: 1.05,
+    background: '#1b2a57', backgroundBorder: SHINY_GREEN, backgroundBorderWidth: 6, backgroundPadding: Math.round(size * 0.45), backgroundRadius: Math.round(size * 0.6),
+    boxWidth: Math.min(0.92, (tile * 1.15) / W), align: 'center', shadowColor: 'rgba(0,0,0,0.35)', shadowOffsetY: 6,
+  };
+}
+
 /** Where the Mystery sting's hit lands in its sound file (seconds). */
 const STING_HIT = 0.38;
 
@@ -205,8 +225,8 @@ export function buildQuiz(p: Project, rounds: QuizRound[], o: QuizOptions): { pr
 
   // Tracks, back to front (clips on one track can't overlap, so each layer gets its own).
   const names = ['Quiz burst', 'Quiz picture', 'Quiz ring', 'Answer A', 'Answer B', 'Answer C', 'Answer D', 'Right answer', 'Quiz round', 'Quiz title', 'Quiz countdown', 'Intro burst', 'Intro title', 'Intro subtitle',
-    'Card A', 'Card B', 'Card C', 'Card D', 'Picture A', 'Picture B', 'Picture C', 'Picture D', 'Letter A', 'Letter B', 'Letter C', 'Letter D', 'Shiny glow', 'Shiny sparkles'];
-  const T = { burst: 0, picture: 1, ring: 2, answer: 3, right: 7, round: 8, title: 9, countdown: 10, introBurst: 11, introTitle: 12, introSub: 13, card: 14, variant: 18, letter: 22, glow: 26, sparkles: 27 };
+    'Card A', 'Card B', 'Card C', 'Card D', 'Picture A', 'Picture B', 'Picture C', 'Picture D', 'Letter A', 'Letter B', 'Letter C', 'Letter D', 'Winner glow', 'Shiny sparkles', 'Reveal note'];
+  const T = { burst: 0, picture: 1, ring: 2, answer: 3, right: 7, round: 8, title: 9, countdown: 10, introBurst: 11, introTitle: 12, introSub: 13, card: 14, variant: 18, letter: 22, glow: 26, sparkles: 27, note: 28 };
   const tracks: Track[] = names.map((n) => createTrack('visual', n));
   const put = (i: number, c: Clip) => { tracks[i].clips.push(c); };
   const audio: Clip[] = [], swoosh: Clip[] = [], voice: Clip[] = [];
@@ -216,14 +236,15 @@ export function buildQuiz(p: Project, rounds: QuizRound[], o: QuizOptions): { pr
   const FADE = intro ? Math.min(0.45, Math.max(0.2, intro * 0.5)) : 0.45;
   const SLAM = Math.min(0.6, Math.max(0.25, intro * 0.6));
 
-  const shiny = o.kind === 'shiny';
+  // Spot the shiny and odd one out share the four-card layout.
+  const shiny = isGridKind(o.kind);
   // Intro: the title slams in over a starburst, holds, then crossfades into round 1.
   if (intro) {
     // Cover: phones and apps use a video's very first frame as its thumbnail, so when the
     // quiz opens the video, that frame shows the finished title card. Then the slam plays.
     const cover = start0 < 1e-6 ? 1 / p.settings.fps : 0;
     const introStyle = { ...titleStyle, fontSize: Math.round(W * 0.085) };
-    // (Spot the shiny uses round 1's question as its cover instead — see below.)
+    // (The four-card quizzes use round 1's question as their cover instead — see below.)
     if (cover && !shiny) {
       const still = createShapeClip(burstStyle(q, W * 1.15), start0, cover);
       still.name = 'Cover starburst';
@@ -263,14 +284,14 @@ export function buildQuiz(p: Project, rounds: QuizRound[], o: QuizOptions): { pr
     }
   }
   // Starburst behind the picture for every round.
-  if (o.burst && rounds.length && o.kind !== 'shiny') {
+  if (o.burst && rounds.length && !shiny) {
     const b = createShapeClip(burstStyle(q, W * 0.98), roundsStart, len * rounds.length);
     b.transform = { ...b.transform, y: -0.02 };
     b.motion = motion({ in: intro ? 'fade' : 'zoom', duration: intro ? FADE : 0.35 });
     put(T.burst, b);
   }
 
-  // Spot the shiny's cover (the video's first frame, used as its thumbnail): round 1's
+  // Four-card quizzes' cover (the video's first frame, used as its thumbnail): round 1's
   // question with everything in place — the title sharp at the top and all four cards
   // and A–D buttons fully shown. One frame, then the video plays as normal.
   const shinyCover = shiny && start0 < 1e-6 ? 1 / p.settings.fps : 0;
@@ -311,7 +332,7 @@ export function buildQuiz(p: Project, rounds: QuizRound[], o: QuizOptions): { pr
     const t0 = k === 0 && shinyCover && !intro ? s + shinyCover : s;
     put(T.title, text(t0, s + len - t0, -0.37, 0, shinyTitle, k === 0 ? firstIn : { in: 'pop', duration: 0.35 }));
     if (o.showRound) put(T.round, text(s + 0.15, len - 0.15, -0.298, 0, roundStyle, { in: 'fade' }));
-    // At the reveal the three wrong ones fade back so the real shiny stands out.
+    // At the reveal the three wrong ones fade back so the winner stands out.
     const dim = (c: Clip, wrong: boolean) => { if (wrong) c.keyframes = { ...c.keyframes, opacity: [{ t: 0, v: 1, ease: 'hold' }, { t: thinkEnd - c.start, v: 1, ease: 'easeOut' }, { t: thinkEnd - c.start + 0.4, v: 0.3, ease: 'linear' }] }; return c; };
     variants.forEach((m, i) => {
       const { x, y } = L.tiles[i], wrong = i !== r.correct, at = s + 0.25 + i * 0.1;
@@ -337,15 +358,25 @@ export function buildQuiz(p: Project, rounds: QuizRound[], o: QuizOptions): { pr
       if (!wrong) {
         put(T.right, text(thinkEnd, s + len - thinkEnd, b.y, b.x, { ...base, background: SHINY_GREEN, backgroundBorder: '#ffffff', color: '#ffffff' }, { in: 'pop', loop: 'pulse', speed: 0.8 }));
         const glow = createShapeClip({ ...defaultShape('rect'), width: L.tile, height: L.tile, radius: L.tile * 0.1, fill: 'transparent', stroke: SHINY_GREEN, strokeWidth: 16, glow: 34, glowColor: SHINY_GREEN }, thinkEnd, s + len - thinkEnd);
-        glow.name = 'Shiny glow';
+        glow.name = o.kind === 'odd' ? 'Odd one out glow' : 'Shiny glow';
         glow.transform = { ...glow.transform, x, y };
         glow.motion = motion({ in: 'pop', loop: 'pulse', speed: 0.8 });
         put(T.glow, glow);
-        const sp = createShapeClip({ ...defaultShape('sparkles'), width: L.tile * 1.3, height: L.tile * 1.3 }, thinkEnd, s + len - thinkEnd);
-        sp.name = 'Shiny sparkles';
-        sp.transform = { ...sp.transform, x, y };
-        sp.motion = motion({ in: 'fade', duration: 0.2 });
-        put(T.sparkles, sp);
+        if (o.kind === 'shiny') {
+          const sp = createShapeClip({ ...defaultShape('sparkles'), width: L.tile * 1.3, height: L.tile * 1.3 }, thinkEnd, s + len - thinkEnd);
+          sp.name = 'Shiny sparkles';
+          sp.transform = { ...sp.transform, x, y };
+          sp.motion = motion({ in: 'fade', duration: 0.2 });
+          put(T.sparkles, sp);
+        }
+        // Odd one out: the reveal note, as a label across the bottom edge of the winning card.
+        const note = (r.note ?? '').trim();
+        if (note) {
+          const at = thinkEnd + 0.15;
+          const label = text(at, s + len - at, y + (L.tile * 0.5) / H, x, revealNoteStyle(note, L.tile, W), { in: 'pop', duration: 0.35 });
+          label.name = 'Reveal note';
+          put(T.note, label);
+        }
       }
     });
     if (o.countdown !== 'none') {
@@ -358,7 +389,7 @@ export function buildQuiz(p: Project, rounds: QuizRound[], o: QuizOptions): { pr
     }
     snd(o.sounds.whoosh, s, swoosh);
     for (let i = 0; i < Math.floor(o.thinkSeconds); i++) snd(i % 2 && o.sounds.tock ? o.sounds.tock : o.sounds.tick, s + INTRO + i);
-    snd(o.sounds.sparkle ?? o.sounds.ding, thinkEnd);
+    snd(o.kind === 'shiny' ? o.sounds.sparkle ?? o.sounds.ding : o.sounds.ding, thinkEnd);
   });
 
   if (!shiny) rounds.forEach((r, k) => {

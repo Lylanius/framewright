@@ -239,3 +239,106 @@ test('Templates is the first tool', async ({ page, isMobile }) => {
   await expect(first).toContainText('Templates');
   await page.screenshot({ path: `test-results/tabs-${isMobile ? 'phone' : 'desktop'}.png` });
 });
+
+/** Stand in for the Pokédex artwork host: numbered test pictures, served the way GitHub serves them (any site may read them). */
+async function fakeDex(page: Page, missing: number[] = []) {
+  const asked: string[] = [];
+  const pics: Record<string, string> = { '1': 'creature.png', '2': 'creature-shiny.png', '3': 'creature-blue.png', '4': 'creature-pink.png', '25': 'creature.png', 'shiny/25': 'creature-shiny.png' };
+  await page.route('https://raw.githubusercontent.com/**', async (route) => {
+    const url = route.request().url();
+    asked.push(url);
+    const m = url.match(/official-artwork\/((?:shiny\/)?\d+)\.png$/);
+    const file = m && !missing.includes(Number(m[1].replace('shiny/', ''))) ? pics[m[1]] : undefined;
+    if (!file) return route.fulfill({ status: 404, body: '404: Not Found', headers: { 'access-control-allow-origin': '*' } });
+    return route.fulfill({ status: 200, path: f(file), headers: { 'content-type': 'image/png', 'access-control-allow-origin': '*' } });
+  });
+  return asked;
+}
+
+test('odd one out: Pokédex numbers fill the four cards, reveal note shows on the winner, export-safe', async ({ page, isMobile }) => {
+  test.setTimeout(150_000);
+  const tag = isMobile ? 'phone' : 'desktop';
+  const asked = await fakeDex(page);
+  await page.goto('/');
+  await openQuizMaker(page, isMobile);
+  await page.getByRole('radio', { name: 'Odd one out' }).click();
+  await expect(page.getByLabel('Quiz title')).toHaveValue('ODD ONE OUT!');
+  // Slot names, with the odd one out marked green.
+  await expect(page.locator('.shiny-name')).toHaveText(['Odd one out', 'Match 1', 'Match 2', 'Match 3']);
+  await expect(page.locator('.shiny-name.real')).toHaveText('Odd one out');
+  // A bad number is caught before anything is fetched.
+  await page.getByRole('button', { name: 'Fetch round 1 from the Pokédex' }).click();
+  await expect(page.locator('.toast', { hasText: 'Type at least one Pokédex number' })).toBeVisible();
+  await page.getByLabel('Round 1 Odd Pokédex number').fill('#');
+  await page.getByRole('button', { name: 'Fetch round 1 from the Pokédex' }).click();
+  await expect(page.locator('.toast', { hasText: 'isn’t a Pokédex number' })).toBeVisible();
+  expect(asked).toHaveLength(0);
+  await page.getByLabel('Round 1 Odd Pokédex number').fill('1');
+  await page.getByLabel('Round 1 Match 1 Pokédex number').fill('2');
+  await page.getByLabel('Round 1 Match 2 Pokédex number').fill('3');
+  await page.getByLabel('Round 1 Match 3 Pokédex number').fill('4');
+  await page.getByRole('button', { name: 'Fetch round 1 from the Pokédex' }).click();
+  await expect(page.locator('.shiny-slot img')).toHaveCount(4, { timeout: 20_000 });
+  expect(asked.map((u) => u.replace(/.*official-artwork\//, '')).sort()).toEqual(['1.png', '2.png', '3.png', '4.png']);
+  // Pictures are local copies now (blob: addresses), not links to the website.
+  expect(await page.locator('.shiny-slot img').evaluateAll((els) => els.every((e) => (e as HTMLImageElement).src.startsWith('blob:')))).toBe(true);
+  await expect(page.locator('.shiny-answer')).toContainText(/Odd one out is [ABCD]/);
+  const letter = (await page.locator('.shiny-answer b').textContent())!;
+  await page.getByLabel('Round 1 reveal note').fill('Only dragon-type');
+  await page.locator('.shiny-round').scrollIntoViewIfNeeded();
+  await page.screenshot({ path: `test-results/odd-maker-${tag}.png` });
+  // Shuffle moves the odd one out to another letter (try a few times — it can land on the same one).
+  let moved = false;
+  for (let n = 0; n < 8 && !moved; n++) {
+    await page.getByRole('button', { name: 'Shuffle round 1' }).click();
+    moved = (await page.locator('.shiny-answer b').textContent()) !== letter;
+  }
+  expect(moved).toBe(true);
+  const winner = (await page.locator('.shiny-answer b').textContent())!;
+  await page.getByRole('button', { name: /Add 1 round/ }).click();
+  await expect(page.locator('.toast', { hasText: /Made 1 quiz round/ })).toBeVisible({ timeout: 60_000 });
+  const info = await page.evaluate(() => {
+    const p = (window as any).__fw.app.getState().project;
+    const clips = p.tracks.flatMap((t: any) => t.clips);
+    return {
+      images: p.media.filter((m: any) => m.kind === 'image').length,
+      note: clips.find((c: any) => c.name === 'Reveal note')?.text?.content,
+      green: clips.find((c: any) => c.text?.background === '#00E676')?.text?.content,
+      sparkles: clips.filter((c: any) => c.shape?.type === 'sparkles').length,
+      title: clips.find((c: any) => c.text?.content === 'ODD ONE OUT!') ? true : false,
+    };
+  });
+  expect(info).toEqual({ images: 4, note: 'Only dragon-type', green: winner, sparkles: 0, title: true });
+  const canvas = page.locator('.preview canvas, canvas.preview-canvas, .stage canvas').first();
+  const shot = async (t: number, name: string) => {
+    await page.evaluate((time) => { (window as any).__fw.time.getState().setTime(time); (window as any).__fw.app.getState().player?.seek(time); }, t);
+    await page.waitForTimeout(1200);
+    await page.locator('.toast').evaluateAll((els) => els.forEach((e) => ((e as HTMLElement).style.display = 'none')));
+    await canvas.screenshot({ path: `test-results/odd-${name}-${tag}.png` });
+  };
+  await shot(0, 'cover');
+  await shot(10, 'reveal');
+  // The picture can be read back (a canvas holding another website's picture would refuse) — so exporting works.
+  const readable = await canvas.evaluate((c: HTMLCanvasElement) => { try { return c.toDataURL('image/png').length > 1000; } catch { return false; } });
+  expect(readable).toBe(true);
+});
+
+test('spot the shiny: one Pokédex number fetches the normal and the shiny, then makes decoys', async ({ page, isMobile }) => {
+  test.setTimeout(120_000);
+  const asked = await fakeDex(page, [9999]);
+  await page.goto('/');
+  await openQuizMaker(page, isMobile);
+  await page.getByRole('radio', { name: 'Spot the real shiny' }).click();
+  // A number with no artwork says so.
+  await page.getByLabel('Round 1 Pokédex number').fill('9999');
+  await page.getByRole('button', { name: 'Fetch round 1 from the Pokédex' }).click();
+  await expect(page.locator('.toast', { hasText: 'no artwork for Pokédex #9999' })).toBeVisible({ timeout: 15_000 });
+  await page.getByLabel('Round 1 Pokédex number').fill('25');
+  await page.getByLabel('Round 1 Pokédex number').press('Enter');
+  await expect(page.locator('.shiny-slot img')).toHaveCount(4, { timeout: 20_000 });
+  expect(asked.filter((u) => /\/25\.png$/.test(u)).map((u) => u.replace(/.*official-artwork\//, '')).sort()).toEqual(['25.png', 'shiny/25.png']);
+  await expect(page.locator('.shiny-answer')).toContainText(/Real shiny is [ABCD]/);
+  await expect(page.getByRole('button', { name: 'New decoy colours for round 1' })).toBeVisible();
+  await page.locator('.shiny-round').scrollIntoViewIfNeeded();
+  await page.screenshot({ path: `test-results/shiny-dex-${isMobile ? 'phone' : 'desktop'}.png` });
+});

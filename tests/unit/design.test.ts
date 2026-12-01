@@ -2,10 +2,11 @@ import { describe, expect, it } from 'vitest';
 import { createShapeClip, createTextClip, defaultShape } from '../../src/core/defaults';
 import { motionState } from '../../src/core/motion';
 import { parseProject, serializeProject } from '../../src/core/projectIO';
-import { answerScale, answerSlots, buildQuiz, introSubtitle, shinyLayout, SHINY_GREEN, fitAnswerScale, DEFAULT_QUIZ, introLength, pictureScale, quizLength, roundLength, zoomCrop } from '../../src/core/quiz';
+import { answerScale, answerSlots, buildQuiz, introSubtitle, isGridKind, ODD_TITLE, shinyLayout, SHINY_GREEN, fitAnswerScale, DEFAULT_QUIZ, introLength, pictureScale, quizLength, roundLength, zoomCrop } from '../../src/core/quiz';
 import { valueAt } from '../../src/core/keyframes';
 import { maskValue } from '../../src/core/masks';
 import { SFX, wavBytes } from '../../src/core/sfx';
+import { artworkName, artworkUrl, parseDex } from '../../src/core/pokedex';
 import { hueFamily, mainHue, pickFakeShifts, pickTweak, recolour } from '../../src/core/shinyFakes';
 import { tidyVoice, toMono } from '../../src/core/voiceTrim';
 import { alignBox, distribute, snapBox } from '../../src/core/snap';
@@ -266,6 +267,59 @@ describe('quiz maker', () => {
       // Nothing overlaps on a track.
       for (const t of r.project.tracks) { const cs = [...t.clips].sort((a, b) => a.start - b.start); for (let i = 1; i < cs.length; i++) expect(cs[i].start, t.name).toBeGreaterThanOrEqual(cs[i - 1].start + cs[i - 1].duration - 1e-6); }
     }
+  });
+  it('odd one out: four cards, the odd one glows green with its reveal note; no shiny sparkles', () => {
+    const { p } = sampleProject();
+    const four = ['ODD', 'M1', 'M2', 'M3'].map((id) => pic(id));
+    const empty = { ...p, tracks: p.tracks.map((t) => ({ ...t, clips: [] })), media: [...four, media('ding', 1, 'audio'), media('sparkle', 1.6, 'audio')] };
+    expect(isGridKind('odd')).toBe(true);
+    expect(isGridKind('guess')).toBe(false);
+    expect(ODD_TITLE).toBe('ODD ONE OUT!');
+    const o = { ...DEFAULT_QUIZ, kind: 'odd' as const, title: ODD_TITLE, intro: false };
+    const sounds = { ding: empty.media[4], sparkle: empty.media[5] };
+    // The odd one is shown at C (index 2).
+    const order = [four[1], four[2], four[0], four[3]];
+    const r = buildQuiz(empty, [{ picture: order[0], answers: [], correct: 2, variants: order, note: 'Only dragon-type' }], { ...o, sounds });
+    const all = r.project.tracks.flatMap((t) => t.clips);
+    const thinkEnd = 1 + o.thinkSeconds;
+    const pics = order.map((m) => all.find((c) => c.mediaId === m.id && !c.name.startsWith('Cover'))!);
+    pics.forEach((c, i) => expect(!!c.keyframes.opacity, `picture ${i}`).toBe(i !== 2)); // the matches fade back
+    const green = all.find((c) => c.text?.background === SHINY_GREEN)!;
+    expect(green.text).toMatchObject({ content: 'C', color: '#ffffff' });
+    expect(green.start).toBeCloseTo(thinkEnd);
+    const glow = all.find((c) => c.name === 'Odd one out glow')!;
+    expect([glow.transform.x, glow.transform.y]).toEqual([pics[2].transform.x, pics[2].transform.y]);
+    expect(all.some((c) => c.shape?.type === 'sparkles')).toBe(false);
+    // Reveal note: on the winning card's bottom edge, after the reveal, on top of everything.
+    const note = all.find((c) => c.name === 'Reveal note')!;
+    expect(note.text).toMatchObject({ content: 'Only dragon-type', uppercase: true, color: '#ffffff' });
+    expect(note.transform.x).toBeCloseTo(pics[2].transform.x);
+    const L = shinyLayout(empty.settings.width, empty.settings.height);
+    expect(note.transform.y).toBeCloseTo(pics[2].transform.y + L.tile / 2 / empty.settings.height);
+    expect(note.start).toBeGreaterThan(thinkEnd);
+    const order2 = r.project.tracks.findIndex((t) => t.clips.includes(note)), cardTrack = r.project.tracks.findIndex((t) => t.clips.some((c) => c.name === 'Card C'));
+    expect(order2).toBeLessThan(cardTrack); // earlier in the list = drawn on top
+    // A chime, not the shiny sparkle.
+    const reveal = r.project.tracks.flatMap((t) => t.clips).filter((c) => c.kind === 'audio' && Math.abs(c.start - thinkEnd) < 0.01);
+    expect(reveal.map((c) => c.mediaId)).toEqual(['ding']);
+    // No note → no label.
+    const r2 = buildQuiz(empty, [{ picture: order[0], answers: [], correct: 0, variants: order, note: '  ' }], { ...o, sounds });
+    expect(r2.project.tracks.flatMap((t) => t.clips).some((c) => c.name === 'Reveal note')).toBe(false);
+    // Cover frame = round 1's question, like spot the shiny.
+    const withIntro = buildQuiz(empty, [{ picture: order[0], answers: [], correct: 2, variants: order }], { ...o, intro: true, sounds: {} });
+    const atZero = withIntro.project.tracks.flatMap((t) => t.clips).filter((c) => c.start === 0);
+    expect(atZero.find((c) => c.text?.content === ODD_TITLE)).toBeTruthy();
+    expect(atZero.filter((c) => c.name.startsWith('Cover card'))).toHaveLength(4);
+    for (const t of r.project.tracks) { const cs = [...t.clips].sort((a, b) => a.start - b.start); for (let i = 1; i < cs.length; i++) expect(cs[i].start).toBeGreaterThanOrEqual(cs[i - 1].start + cs[i - 1].duration - 1e-6); }
+  });
+  it('Pokédex numbers and artwork addresses', () => {
+    expect(parseDex('25')).toBe(25);
+    expect(parseDex(' #006 ')).toBe(6);
+    expect(parseDex('10034')).toBe(10034);
+    for (const bad of ['', '0', 'pikachu', '2.5', '-3', '123456']) expect(parseDex(bad), bad).toBeNull();
+    expect(artworkUrl(25)).toBe('https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/other/official-artwork/25.png');
+    expect(artworkUrl(25, true)).toBe('https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/other/official-artwork/shiny/25.png');
+    expect(artworkName(6, true)).toBe('Pokédex #006 shiny.png');
   });
   it('shiny decoys: colours picked well away from the normal and the real shiny', () => {
     let seed = 7;
