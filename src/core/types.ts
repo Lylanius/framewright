@@ -216,6 +216,8 @@ export interface TextStyle {
   backgroundBorderWidth?: number;
   /** One background box the full box width (buttons) instead of one per line. */
   backgroundFull?: boolean;
+  /** Never wrap: the text stays on one line, and gets smaller if it wouldn't fit the box. */
+  singleLine?: boolean;
   /** One background box around all the lines, as wide as the longest line (labels that wrap). */
   backgroundBlock?: boolean;
   /** Spoken-word highlighting (captions). */

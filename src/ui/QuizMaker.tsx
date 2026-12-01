@@ -8,7 +8,12 @@ import { Dialog, PropRow, Seg } from './components/Controls';
 import { Icon } from './components/Icon';
 import { QuizPreview } from './QuizPreview';
 import { suggestFocus } from './quizFocus';
-import { blankShiny, gridCorrect, gridMarks, rememberUsed, shinyReady, ShinyRounds, type GridKind, type ShinyDraft } from './ShinyRounds';
+import { blankShiny, gridCorrect, gridMarks, shinyReady, ShinyRounds, type GridKind, type ShinyDraft } from './ShinyRounds';
+import { GenFill, rememberUsed, type FillChoice } from './GenFill';
+import { dexRange, pickDex } from '../core/pokedex';
+import { genOf, pickDistractors, type TypeTable } from '../core/pokeTrivia';
+import { species, typeTable } from './pokeapi';
+import { fetchArtwork } from './pokedexFetch';
 import { VoiceRecorder } from './VoiceRecorder';
 import { ZoomEditor } from './ZoomEditor';
 import { useApp, useTime } from './store';
@@ -19,6 +24,9 @@ interface Draft {
   focus?: { x: number; y: number }; autoFocus?: boolean; size?: { w: number; h: number };
   /** This round's own zoom, once you've set it in the close-up editor. */
   zoom?: number;
+  /** Pokédex number, when the round was filled from a generation (remembered once the video is made). */
+  dex?: number;
+  busy?: boolean;
 }
 let seq = 1;
 const blank = (): Draft => ({ id: seq++, file: null, url: null, answers: ['', '', '', ''], correct: 0 });
@@ -87,9 +95,56 @@ export function QuizMaker({ onClose }: { onClose: () => void }) {
     img.src = r.url;
   });
   const upd = (id: number, patch: Partial<Draft>) => { setActive(id); setRounds((rs) => rs.map((r) => (r.id === id ? { ...r, ...patch } : r))); };
+  /** Put a picture in a round: works out its size and a good close-up spot. */
+  const setPicture = (id: number, f: File, extra: Partial<Draft> = {}) => {
+    const old = rounds.find((r) => r.id === id)?.url;
+    if (old) URL.revokeObjectURL(old);
+    const url = URL.createObjectURL(f);
+    upd(id, { file: f, url, focus: undefined, autoFocus: true, size: undefined, ...extra });
+    const img = new Image();
+    img.onload = () => upd(id, { size: { w: img.naturalWidth, h: img.naturalHeight }, focus: suggestFocus(img, opts.zoom), autoFocus: true });
+    img.src = url;
+  };
+  const [filling, setFilling] = useState(false);
+  /**
+   * Who's that? from a generation: each round gets the official picture, the
+   * Pokémon's name as the right answer, and three other names from the same
+   * generation (ones that share a type, where possible) in a random order.
+   */
+  const fillGuess = async (c: FillChoice) => {
+    const ids = pickDex(c.gen, c.count, c.skip, c.order);
+    const where = c.gen ? `Gen ${c.gen}` : 'any generation';
+    if (!ids.length) { toast(`No Pokémon left in ${where}. Tap Reset or pick another generation.`, 'error'); return; }
+    if (ids.length < c.count) toast(`Only ${ids.length} left in ${where}.`);
+    setFilling(true);
+    const fresh = ids.map((dex) => ({ ...blank(), dex, busy: true }));
+    setRounds((rs) => [...rs.filter((r) => r.file || r.answers.some((a) => a.trim())), ...fresh]);
+    // Types make the wrong answers fairer; without them (offline?) they're picked at random.
+    let types: TypeTable | null = null;
+    try { types = await typeTable(); } catch { types = null; }
+    try {
+      for (const r of fresh) {
+        const id = r.dex!;
+        try {
+          const [file, me] = await Promise.all([fetchArtwork(id), species(id)]);
+          const others = pickDistractors(id, dexRange(c.gen || genOf(id)), types);
+          const names = (await Promise.all(others.map((o) => species(o).then((x) => x.name).catch(() => null)))).filter((n): n is string => !!n && n !== me.name);
+          const answers = [me.name, ...names];
+          for (let i = answers.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [answers[i], answers[j]] = [answers[j], answers[i]]; }
+          setPicture(r.id, file, { answers: [...answers, '', '', '', ''].slice(0, 4), correct: answers.indexOf(me.name), busy: false });
+        } catch (e) {
+          toast((e as Error).message, 'error');
+          setRounds((rs) => rs.filter((x) => x.id !== r.id || x.file));
+        }
+      }
+    } finally {
+      setFilling(false);
+      setRounds((rs) => { const left = rs.map((x) => (x.busy ? { ...x, busy: false } : x)); return left.length ? left : [blank()]; });
+    }
+  };
   const shownIndex = Math.max(0, rounds.findIndex((r) => r.id === active));
   const shown = rounds[shownIndex] ?? rounds[0];
-  const ready = rounds.filter((r) => r.file && r.answers.filter((a) => a.trim()).length >= 2);
+  const ready = rounds.filter((r) => r.file && !r.busy && r.answers.filter((a) => a.trim()).length >= 2);
   const shinyOk = gridRounds.filter(shinyReady);
   const readyCount = isShiny ? shinyOk.length : ready.length;
   const shinyShownIndex = Math.max(0, gridRounds.findIndex((r) => r.id === active));
@@ -138,6 +193,7 @@ export function QuizMaker({ onClose }: { onClose: () => void }) {
       apply(`Quiz: ${qr.length} round${qr.length === 1 ? '' : 's'}`, (p) => { const r = buildQuiz(p, qr, o); start = r.start; return r.project; });
       // Remember which Pokémon went in, so "skip ones I've used" leaves them out next time.
       if (isShiny) rememberUsed(gridKind, shinyOk.flatMap((r) => r.fetched));
+      else rememberUsed('guess', ready.map((r) => r.dex).filter((n): n is number => !!n));
       useTime.getState().setTime(start);
       useApp.getState().player?.seek(start);
       toast(`Made ${qr.length} quiz round${qr.length === 1 ? '' : 's'}${opts.intro ? ' with an intro' : ''} (${formatShort(quizLength(opts, qr.length))}). Every part is editable on the timeline.`, 'success');
@@ -236,24 +292,19 @@ export function QuizMaker({ onClose }: { onClose: () => void }) {
           </label>
           <label className="row"><input type="checkbox" checked={opts.sounds} onChange={() => set({ sounds: !opts.sounds })} /> Sound effects (whoosh, tick-tock, {opts.kind === 'shiny' ? 'sparkle' : 'chime'}{opts.intro ? ', boom' : ''})</label>
         </div>
-        {isShiny ? <ShinyRounds key={gridKind} kind={gridKind} rounds={gridRounds} setRounds={setGridRounds} firstRound={opts.firstRound} activeId={shinyShown.id} onActive={setActive} onError={(m) => toast(m, 'error')} /> : (
+        {isShiny ? <ShinyRounds key={gridKind} kind={gridKind} rounds={gridRounds} setRounds={setGridRounds} firstRound={opts.firstRound} activeId={shinyShown.id} onActive={setActive} onError={(m) => toast(m, 'error')} onInfo={(m) => toast(m)} /> : (
         <div className="quiz-rounds">
+          <GenFill kind="guess" busy={filling} onFill={(c) => void fillGuess(c)} />
           {rounds.map((r, i) => (
             <div key={r.id} className={`quiz-round${r.id === shown.id && rounds.length > 1 ? ' previewing' : ''}`} onFocus={() => setActive(r.id)}>
               {opts.hide === 'zoom' && r.url && r.size
                 ? <ZoomThumb r={r} zoom={opts.zoom} index={i} onEdit={() => { setActive(r.id); setEditing(r.id); }} onChange={() => fileRefs.current.get(r.id)?.click()} />
                 : <button className="quiz-pic" onClick={() => fileRefs.current.get(r.id)?.click()} aria-label={`Picture for round ${i + 1}`}>
-                  {r.url ? <img src={r.url} alt="" /> : <><Icon name="image" size={22} /><small>Picture</small></>}
+                  {r.url ? <img src={r.url} alt="" /> : <><Icon name="image" size={22} /><small>{r.busy ? 'Loading…' : 'Picture'}</small></>}
                 </button>}
               <input ref={(el) => { if (el) fileRefs.current.set(r.id, el); }} type="file" accept="image/*" hidden onChange={(e) => {
                 const f = e.target.files?.[0]; e.target.value = '';
-                if (!f) return;
-                if (r.url) URL.revokeObjectURL(r.url);
-                const url = URL.createObjectURL(f);
-                upd(r.id, { file: f, url, focus: undefined, autoFocus: true, size: undefined });
-                const img = new Image();
-                img.onload = () => upd(r.id, { size: { w: img.naturalWidth, h: img.naturalHeight }, focus: suggestFocus(img, opts.zoom), autoFocus: true });
-                img.src = url;
+                if (f) setPicture(r.id, f, { dex: undefined }); // your own picture: not a Pokédex one
               }} />
               <div className="quiz-answers">
                 <div className="row"><b className="grow">Round {opts.firstRound + i}</b>

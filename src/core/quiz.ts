@@ -105,38 +105,23 @@ export function capsWidth(text: string, size: number): number {
 }
 
 /**
- * Odd one out's reveal note: a navy label with a green edge and white capitals
- * across the bottom of the winning card. It's sized to stay on one line and
- * inside the frame; a note too long for that goes onto two balanced lines in
- * one label (never two separate boxes).
+ * The reveal note: a navy label with a green edge and white capitals across
+ * the bottom of the winning card. Always one line: the letters get smaller
+ * to fit (the renderer measures the real text too, so it can never wrap),
+ * and the label never goes past the edge of the video.
  */
 export function revealNoteStyle(note: string, tile: number, W: number, cardX = 0): Partial<TextStyle> {
-  const text = note.trim().replace(/\s+/g, ' ');
+  const content = note.trim().replace(/\s+/g, ' ');
   // As wide as a bit more than the card, but never past the edge of the video.
   const maxW = Math.max(tile * 0.6, Math.min(tile * 1.25, (1 - 2 * Math.abs(cardX) - 0.05) * W));
-  const big = tile * 0.1, small = tile * 0.068;
-  const one = capsWidth(text, 1);
-  let content = text, size = Math.min(big, maxW / one);
-  if (size < small && text.includes(' ')) {
-    // Two lines, split where they come out most even.
-    const words = text.split(' ');
-    let best = { a: text, b: '', w: Infinity };
-    for (let i = 1; i < words.length; i++) {
-      const a = words.slice(0, i).join(' '), b = words.slice(i).join(' ');
-      const w = Math.max(capsWidth(a, 1), capsWidth(b, 1));
-      if (w < best.w) best = { a, b, w };
-    }
-    content = `${best.a}\n${best.b}`;
-    size = Math.min(big, maxW / best.w);
-  }
-  size = Math.max(Math.round(tile * 0.05), Math.floor(size));
-  const longest = Math.max(...content.split('\n').map((l) => capsWidth(l, size)));
+  const big = tile * 0.1;
+  // Room for the label's padding and border inside that width.
+  const size = Math.max(8, Math.floor(Math.min(big, (maxW * 0.9 - 12) / Math.max(1, capsWidth(content, 1)))));
   return {
     content, fontFamily: 'Archivo Black', fontSize: size, color: '#ffffff', uppercase: true, lineHeight: 1.08, letterSpacing: 0,
     background: '#1b2a57', backgroundBorder: SHINY_GREEN, backgroundBorderWidth: 6, backgroundPadding: Math.round(size * 0.45), backgroundRadius: Math.round(size * 0.6),
-    backgroundBlock: true,
-    // A little slack so the line never wraps by itself.
-    boxWidth: Math.min(0.98, (longest * 1.08 + 8) / W), align: 'center', shadowColor: 'rgba(0,0,0,0.35)', shadowOffsetY: 6,
+    backgroundBlock: true, singleLine: true,
+    boxWidth: Math.min(0.98, (maxW * 0.9 - 12) / W), align: 'center', shadowColor: 'rgba(0,0,0,0.35)', shadowOffsetY: 6,
   };
 }
 

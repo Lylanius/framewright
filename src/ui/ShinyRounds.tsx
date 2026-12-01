@@ -9,16 +9,22 @@
  *
  * Pictures can be filled in by Pokédex number (downloaded once and kept as
  * ordinary local pictures), and whole videos' worth of rounds can be filled
- * from a generation, skipping Pokémon you've already used.
+ * from a generation, skipping Pokémon you've already used. Odd one out's
+ * filled rounds are real trivia questions (types, generation, legendary)
+ * worked out from PokéAPI's data.
  */
 import { useRef, useState } from 'react';
-import { GENERATIONS, parseDex, pickDex } from '../core/pokedex';
+import { parseDex, pickDex } from '../core/pokedex';
+import { planOddRounds } from '../core/pokeTrivia';
 import type { MarkBox } from '../core/quiz';
-import { prefs } from '../storage/db';
 import { Icon } from './components/Icon';
 import { makeDetailFiles } from './detailFakes';
+import { GenFill, type FillChoice } from './GenFill';
+import { species, typeTable } from './pokeapi';
 import { fetchArtwork } from './pokedexFetch';
 import { makeFakes } from './shinyFakes';
+
+export { rememberUsed, usedDex } from './GenFill';
 
 export type GridKind = 'shiny' | 'odd' | 'fake' | 'detail';
 
@@ -47,18 +53,18 @@ export const KINDS: Record<GridKind, KindSpec> = {
   },
   odd: {
     sources: ['Odd one out', 'Match 1', 'Match 2', 'Match 3'], dex: ['Odd', 'Match 1', 'Match 2', 'Match 3'], winner: 0, auto: [], answer: 'Odd one out', reroll: null,
-    note: 'Reveal note (optional), e.g. ONLY DRAGON-TYPE', genFill: false,
-    help: 'Add the odd one out and three that match (or type Pokédex numbers and tap Fetch). The reveal note shows on the winning card.',
+    note: 'Reveal note (optional), e.g. ONLY DRAGON-TYPE', genFill: true,
+    help: 'Add the odd one out and three that match (or type Pokédex numbers and tap Fetch). The reveal note shows on the winning card, always on one line.',
   },
   fake: {
     sources: ['Fake', 'Shiny 1', 'Shiny 2', 'Shiny 3'], dex: ['Fake', 'Shiny 1', 'Shiny 2', 'Shiny 3'], winner: 0, auto: [0], answer: 'Fake', reroll: '🎲 New fake',
-    note: 'Reveal note (optional), e.g. FAN RECOLOUR', genFill: true,
+    note: 'Reveal note (optional), e.g. FAKE RECOLOR', genFill: true,
     help: 'Type four Pokédex numbers and tap Fetch: three come in their real shiny colours, and the “Fake” one gets a made-up recolour that isn’t its real shiny. (Or add your own pictures — a picture in the Fake slot is used as it is.)',
   },
   detail: {
     sources: ['Real', 'Edit 1', 'Edit 2', 'Edit 3'], dex: ['Pokédex #'], winner: 0, auto: [1, 2, 3], answer: 'Real one', reroll: '🎲 New edits',
     note: 'Reveal note (optional), e.g. THE REAL ONE', genFill: true,
-    help: 'Add the real picture (or type a Pokédex number and tap Fetch) — three copies with one small mistake each are made for you (a marking in the wrong colour, or missing). The mistakes are circled at the reveal.',
+    help: 'Add the real picture (or type a Pokédex number and tap Fetch) — three copies with one small mistake each are made for you: a marking in the wrong colour or missing, a detail made bigger, or the whole picture mirrored. The mistakes are circled at the reveal.',
   },
 };
 
@@ -106,71 +112,9 @@ export const gridCorrect = (kind: GridKind, r: ShinyDraft) => r.order.indexOf(KI
 export const gridMarks = (r: ShinyDraft) => r.order.map((src) => r.marks[src] ?? null);
 const isEmpty = (r: ShinyDraft) => !r.files.some(Boolean) && !r.dex.some((d) => d.trim());
 
-/* ---------------- Pokémon already used in videos (per quiz type) ---------------- */
-
-type Used = Partial<Record<GridKind, number[]>>;
-export const usedDex = (kind: GridKind): number[] => prefs.get<Used>('quizUsedDex', {})[kind] ?? [];
-/** Remember the Pokédex numbers that went into a video, so "skip ones I've used" leaves them out next time. */
-export function rememberUsed(kind: GridKind, nums: number[]): void {
-  if (!nums.length) return;
-  const all = prefs.get<Used>('quizUsedDex', {});
-  all[kind] = [...new Set([...(all[kind] ?? []), ...nums])].sort((a, b) => a - b);
-  prefs.set('quizUsedDex', all);
-}
-function forgetUsed(kind: GridKind): void {
-  const all = prefs.get<Used>('quizUsedDex', {});
-  delete all[kind];
-  prefs.set('quizUsedDex', all);
-}
-
-/* ---------------- fill rounds from a generation ---------------- */
-
-function GenFill({ kind, onFill, busy }: { kind: GridKind; onFill: (nums: number[][]) => void; busy: boolean }) {
-  const [gen, setGen] = useState(() => prefs.get<number>('quizFillGen', 2));
-  const [count, setCount] = useState(5);
-  const [order, setOrder] = useState<'random' | 'dex'>('random');
-  const [skip, setSkip] = useState(true);
-  const [used, setUsed] = useState(() => usedDex(kind));
-  const per = kind === 'fake' ? 4 : 1;
-  const left = pickDex(gen, 99999, skip ? used : []).length;
-  const fill = () => {
-    prefs.set('quizFillGen', gen);
-    const nums = pickDex(gen, count * per, skip ? used : [], order);
-    const rounds: number[][] = [];
-    for (let i = 0; i + per <= nums.length; i += per) rounds.push(nums.slice(i, i + per));
-    onFill(rounds);
-  };
-  return (
-    <div className="gen-fill" role="group" aria-label="Fill rounds from a generation">
-      <b>Fill rounds from a generation</b>
-      <div className="gen-fill-row">
-        <select className="input sm" value={gen} onChange={(e) => setGen(+e.target.value)} aria-label="Generation">
-          <option value={0}>All generations</option>
-          {GENERATIONS.map((g) => <option key={g.gen} value={g.gen}>Gen {g.gen} · {g.region} (#{g.from}–{g.to})</option>)}
-        </select>
-        <select className="input sm" value={count} onChange={(e) => setCount(+e.target.value)} aria-label="How many rounds">
-          {[1, 2, 3, 4, 5, 6, 8, 10].map((n) => <option key={n} value={n}>{n} round{n === 1 ? '' : 's'}</option>)}
-        </select>
-        <select className="input sm" value={order} onChange={(e) => setOrder(e.target.value as 'random' | 'dex')} aria-label="Order">
-          <option value="random">Random</option>
-          <option value="dex">Pokédex order</option>
-        </select>
-      </div>
-      <label className="row" style={{ gap: 6 }}>
-        <input type="checkbox" checked={skip} onChange={() => setSkip(!skip)} aria-label="Skip Pokémon I've already used" />
-        <span>Skip ones I’ve already used <small className="faint">({used.length} used · {left} left{gen ? ` in Gen ${gen}` : ''})</small></span>
-        {used.length > 0 && <button className="btn sm ghost" onClick={() => { forgetUsed(kind); setUsed([]); }}>Reset</button>}
-      </label>
-      <button className="btn sm primary" disabled={busy || left < per} onClick={fill}>
-        <Icon name="download" size={13} />{left < per ? 'None left — reset or pick another gen' : `Fill ${count} round${count === 1 ? '' : 's'}`}
-      </button>
-    </div>
-  );
-}
-
 /* ---------------- the rounds ---------------- */
 
-export function ShinyRounds({ kind = 'shiny', rounds, setRounds, firstRound, onActive, activeId, onError }: {
+export function ShinyRounds({ kind = 'shiny', rounds, setRounds, firstRound, onActive, activeId, onError, onInfo = onError }: {
   kind?: GridKind;
   rounds: ShinyDraft[];
   setRounds: (fn: (rs: ShinyDraft[]) => ShinyDraft[]) => void;
@@ -178,6 +122,7 @@ export function ShinyRounds({ kind = 'shiny', rounds, setRounds, firstRound, onA
   onActive: (id: number) => void;
   activeId: number;
   onError: (msg: string) => void;
+  onInfo?: (msg: string) => void;
 }) {
   const spec = KINDS[kind];
   const inputs = useRef(new Map<string, HTMLInputElement>());
@@ -286,10 +231,10 @@ export function ShinyRounds({ kind = 'shiny', rounds, setRounds, firstRound, onA
     } catch (e) { onError((e as Error).message); } finally { setBusy(r.id, false); }
   };
 
-  /** Make rounds from Pokédex numbers (one list per round) and fetch them all. */
-  const fill = async (lists: number[][]) => {
+  /** Make rounds from Pokédex numbers (one list per round, with an optional reveal note) and fetch them all. */
+  const fill = async (lists: { nums: number[]; note?: string }[]) => {
     if (!lists.length) return;
-    const fresh = lists.map((nums) => blankShiny(nums.map(String)));
+    const fresh = lists.map(({ nums, note }) => ({ ...blankShiny(nums.map(String)), note: note ?? '' }));
     // Replace the round(s) still empty; keep any you've started.
     setRounds((rs) => [...rs.filter((r) => !isEmpty(r)), ...fresh]);
     latest.current = [...latest.current.filter((r) => !isEmpty(r)), ...fresh];
@@ -297,6 +242,39 @@ export function ShinyRounds({ kind = 'shiny', rounds, setRounds, firstRound, onA
     try {
       for (const [k, r] of fresh.entries()) await fetchDex(r, latest.current.indexOf(r) >= 0 ? latest.current.indexOf(r) : k);
     } finally { setFilling(false); }
+  };
+
+  /** "Fill rounds from a generation": pick the Pokémon for each round, then fetch them. */
+  const genFill = async (c: FillChoice) => {
+    const where = c.gen ? `Gen ${c.gen}` : 'any generation';
+    if (kind === 'odd') {
+      // Real trivia: needs every Pokémon's types (PokéAPI's type lists — downloaded once, then kept).
+      setFilling(true);
+      let lists: { nums: number[]; note: string }[] = [];
+      try {
+        const plans = planOddRounds(c.count, { gen: c.gen, used: c.skip, types: await typeTable() });
+        for (const p of plans) {
+          // Legendary / mythical: double-checked against PokéAPI's species data for this Pokémon.
+          if (p.rule === 'legendary' || p.rule === 'mythical') {
+            const sp = await species(p.odd).catch(() => null);
+            if (sp && !sp.legendary && !sp.mythical) continue;
+            if (sp) p.note = sp.mythical ? 'MYTHICAL' : 'LEGENDARY';
+          }
+          lists.push({ nums: [p.odd, ...p.matches], note: p.note });
+        }
+      } catch (e) { onError((e as Error).message); lists = []; } finally { setFilling(false); }
+      if (!lists.length) { onError(`Couldn’t make an odd-one-out question from the Pokémon left in ${where}. Tap Reset or pick another generation.`); return; }
+      if (lists.length < c.count) onInfo(`Only ${lists.length} fair question${lists.length === 1 ? '' : 's'} left in ${where} — tap Reset to reuse Pokémon, or pick another generation.`);
+      await fill(lists);
+      return;
+    }
+    const per = kind === 'fake' ? 4 : 1;
+    const nums = pickDex(c.gen, c.count * per, c.skip, c.order);
+    const lists: { nums: number[]; note?: string }[] = [];
+    for (let i = 0; i + per <= nums.length; i += per) lists.push({ nums: nums.slice(i, i + per), note: kind === 'fake' ? 'FAKE RECOLOR' : undefined });
+    if (!lists.length) { onError(`No Pokémon left in ${where}. Tap Reset or pick another generation.`); return; }
+    if (lists.length < c.count) onInfo(`Only ${lists.length} round${lists.length === 1 ? '' : 's'}’ worth left in ${where}.`);
+    await fill(lists);
   };
 
   const setDex = (r: ShinyDraft, box: number, v: string) => patch(r.id, (x) => ({ ...x, dex: x.dex.map((d, k) => (k === box ? v.replace(/[^\d#]/g, '').slice(0, 6) : d)) }));
@@ -311,7 +289,7 @@ export function ShinyRounds({ kind = 'shiny', rounds, setRounds, firstRound, onA
 
   return (
     <div className="quiz-rounds">
-      {spec.genFill && <GenFill key={kind} kind={kind} busy={filling} onFill={(l) => void fill(l)} />}
+      {spec.genFill && <GenFill key={kind} kind={kind} busy={filling} onFill={(c) => void genFill(c)} />}
       {rounds.map((r, i) => (
         <div key={r.id} className={`quiz-round shiny-round${r.id === activeId && rounds.length > 1 ? ' previewing' : ''}`} onFocus={() => onActive(r.id)}>
           <div className="row wrap" style={{ rowGap: 4 }}><b style={{ whiteSpace: 'nowrap', flex: 'none' }}>Round {firstRound + i}</b>

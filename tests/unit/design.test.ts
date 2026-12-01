@@ -7,7 +7,7 @@ import { valueAt } from '../../src/core/keyframes';
 import { maskValue } from '../../src/core/masks';
 import { SFX, wavBytes } from '../../src/core/sfx';
 import { artworkName, artworkUrl, dexRange, GENERATIONS, parseDex, pickDex } from '../../src/core/pokedex';
-import { makeDetailEdits } from '../../src/core/detailEdits';
+import { asymmetry, makeDetailEdits, opaqueBox } from '../../src/core/detailEdits';
 import { hueFamily, mainHue, pickFakeShifts, pickTweak, recolour } from '../../src/core/shinyFakes';
 import { tidyVoice, toMono } from '../../src/core/voiceTrim';
 import { alignBox, distribute, snapBox } from '../../src/core/snap';
@@ -320,26 +320,25 @@ describe('quiz maker', () => {
     expect(atZero.filter((c) => c.name.startsWith('Cover card'))).toHaveLength(4);
     for (const t of r.project.tracks) { const cs = [...t.clips].sort((a, b) => a.start - b.start); for (let i = 1; i < cs.length; i++) expect(cs[i].start).toBeGreaterThanOrEqual(cs[i - 1].start + cs[i - 1].duration - 1e-6); }
   });
-  it('reveal note: one line when it fits, otherwise two even lines in one label — always inside the frame', () => {
+  it('reveal note: always one line (smaller letters for long notes), always inside the frame', () => {
     const W = 1080, H = 1920, L = shinyLayout(W, H);
     expect(capsWidth('FRIENDSHIP EVOLUTION', 100)).toBeCloseTo(1372, -1); // matches the real font
     for (const x of [L.tiles[0].x, L.tiles[1].x]) {
-      const inside = (st: ReturnType<typeof revealNoteStyle>) => {
-        const lines = st.content!.split('\n');
-        const w = Math.max(...lines.map((l) => capsWidth(l, st.fontSize!))) + 2 * (st.backgroundPadding! + st.backgroundBorderWidth!);
-        expect(Math.abs(x) * W + w / 2, st.content).toBeLessThanOrEqual(W / 2);
-        // The renderer's wrap width is wider than every line, so it never adds a break of its own.
-        for (const l of lines) expect(capsWidth(l, st.fontSize!)).toBeLessThan(st.boxWidth! * W);
+      const check = (note: string) => {
+        const st = revealNoteStyle(note, L.tile, W, x);
+        expect(st.content).not.toContain('\n');
+        expect(st.singleLine).toBe(true);
         expect(st.backgroundBlock).toBe(true);
-        return lines;
+        const w = capsWidth(st.content!, st.fontSize!) + 2 * (st.backgroundPadding! + st.backgroundBorderWidth!);
+        expect(Math.abs(x) * W + w / 2, st.content).toBeLessThanOrEqual(W / 2);
+        // The line fits the renderer's box, so it isn't shrunk or wrapped further.
+        expect(capsWidth(st.content!, st.fontSize!)).toBeLessThan(st.boxWidth! * W);
+        return st;
       };
-      expect(inside(revealNoteStyle('Friendship evolution', L.tile, W, x))).toEqual(['Friendship evolution']);
-      expect(inside(revealNoteStyle('Only dragon-type', L.tile, W, x))).toHaveLength(1);
-      expect(revealNoteStyle('Friendship evolution', L.tile, W, x).fontSize).toBeGreaterThanOrEqual(Math.round(L.tile * 0.068));
-      const two = inside(revealNoteStyle('The only one that can’t evolve by trading', L.tile, W, x));
-      expect(two).toHaveLength(2);
-      const [a, b] = two.map((l) => capsWidth(l, 1));
-      expect(Math.max(a, b) / Math.min(a, b)).toBeLessThan(1.6); // evenly split
+      expect(check('Friendship evolution').fontSize).toBeGreaterThanOrEqual(Math.round(L.tile * 0.068));
+      check('NOT FLYING-TYPE'); check('GEN 2 POKÉMON'); check('FAKE RECOLOR');
+      const long = check('The only one that can’t evolve by trading');
+      expect(long.fontSize).toBeLessThan(check('Friendship evolution').fontSize!);
     }
   });
   it('spot the fake shiny and detail detective: titles, question line, winner glow; mistakes circled on the wrong cards', () => {
@@ -391,7 +390,7 @@ describe('quiz maker', () => {
     }
     let seed = 3;
     const rand = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
-    const { images, edits } = makeDetailEdits({ data, width: N, height: N }, 3, rand);
+    const { images, edits } = makeDetailEdits({ data, width: N, height: N }, 3, rand, { kinds: ['colour', 'missing'] });
     expect(images).toHaveLength(3);
     expect(edits).toHaveLength(3);
     const spots = new Set<string>();
@@ -413,6 +412,65 @@ describe('quiz maker', () => {
     expect(spots.size).toBe(3); // three different places
     // The outline is never touched.
     for (const im of images) for (let i = 0; i < N * N; i++) if (data[i * 4] === 20 && data[i * 4 + 3] === 255) expect(im.data[i * 4]).toBe(20);
+  });
+  it('detail detective: a detail drawn bigger, or the whole picture mirrored (only when that would show)', () => {
+    // A lopsided creature: body, a big ear on the left, an eye and a red cheek on the right.
+    const N = 200;
+    const make = (lopsided: boolean) => {
+      const data = new Uint8ClampedArray(N * N * 4);
+      const put = (x: number, y: number, c: number[]) => { const i = (y * N + x) * 4; data[i] = c[0]; data[i + 1] = c[1]; data[i + 2] = c[2]; data[i + 3] = 255; };
+      for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+        const d = Math.hypot(x - 100, y - 110);
+        if (d < 70) put(x, y, d > 66 ? [20, 20, 20] : [250, 215, 60]);
+        if (lopsided && Math.hypot(x - 45, y - 45) < 28) put(x, y, [250, 215, 60]);
+        if (Math.hypot(x - (lopsided ? 125 : 100), y - 95) < 10) put(x, y, [40, 40, 40]);
+        if (Math.hypot(x - (lopsided ? 140 : 100), y - 130) < 13) put(x, y, [230, 50, 50]);
+      }
+      return { data, width: N, height: N };
+    };
+    let seed = 11;
+    const rand = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+    const inBox = (src: Uint8ClampedArray, out: Uint8ClampedArray, b: { x: number; y: number; w: number; h: number }) => {
+      let changed = 0, outside = 0;
+      for (let i = 0; i < N * N; i++) {
+        if ([0, 1, 2, 3].every((c) => out[i * 4 + c] === src[i * 4 + c])) continue;
+        changed++;
+        const x = (i % N) / N, y = Math.floor(i / N) / N;
+        if (x < b.x || x > b.x + b.w || y < b.y || y > b.y + b.h) outside++;
+      }
+      return { changed, outside };
+    };
+    const lop = make(true);
+    // Mirrored: flipped about its own middle, the circle goes round the whole picture.
+    const m = makeDetailEdits(lop, 1, rand, { kinds: ['mirror'] });
+    expect(m.edits[0].label).toBe('Mirrored');
+    const box = opaqueBox(lop)!;
+    const at = (x: number, y: number) => m.images[0].data[(y * N + x) * 4 + 3];
+    expect(at(45, 45)).toBe(0); // the ear has gone from the left…
+    expect(at(box.x0 + box.x1 - 45, 45)).toBe(255); // …to the right
+    expect(inBox(lop.data, m.images[0].data, m.edits[0].box).outside).toBe(0);
+    // Bigger: each copy has one spot magnified, and nothing changes outside its circle.
+    const b = makeDetailEdits(lop, 3, rand, { kinds: ['bigger'] });
+    expect(b.edits.map((e) => e.label)).toEqual(['Wrong size', 'Wrong size', 'Wrong size']);
+    b.images.forEach((im, k) => {
+      const r = inBox(lop.data, im.data, b.edits[k].box);
+      expect(r.changed, `bigger ${k}`).toBeGreaterThan(60);
+      expect(r.changed, `bigger ${k}`).toBeLessThan(N * N * 0.1);
+      expect(r.outside, `bigger ${k}`).toBe(0);
+    });
+    // A symmetric picture is never mirrored (the flip wouldn't show); a lopsided one sometimes is, at most once.
+    expect(asymmetry(make(false), opaqueBox(make(false))!)).toBeLessThan(0.05);
+    expect(asymmetry(lop, box)).toBeGreaterThan(0.15);
+    let mirroredSets = 0;
+    for (let k = 0; k < 12; k++) {
+      expect(makeDetailEdits(make(false), 3, rand).edits.some((e) => e.kind === 'mirror')).toBe(false);
+      const e = makeDetailEdits(lop, 3, rand).edits;
+      expect(e).toHaveLength(3);
+      const n = e.filter((x) => x.kind === 'mirror').length;
+      expect(n).toBeLessThanOrEqual(1);
+      mirroredSets += n;
+    }
+    expect(mirroredSets).toBeGreaterThan(0);
   });
   it('generations: every number once, picks skip ones already used', () => {
     expect(dexRange(1)).toHaveLength(151);

@@ -1,7 +1,10 @@
 /**
  * "Detail detective": make look-alike versions of a picture, each with one
- * small deliberate mistake — a marking in the wrong colour, or a marking that's
- * gone missing (filled in with the colour around it).
+ * small deliberate mistake (a "Mandela effect" edit):
+ * - a marking in the wrong colour,
+ * - a marking that's gone missing (filled in with the colour around it),
+ * - a detail drawn bigger (a smooth magnify on one spot — an eye, a cheek, a gem),
+ * - the whole picture mirrored (only for pictures that aren't symmetric, or it wouldn't show).
  *
  * How it finds the "details": the picture's colours are grouped (shading of
  * one colour stays together), then split into separate patches. Small, solid
@@ -12,11 +15,90 @@
 import { hslToRgb, rgbToHsl } from './shinyFakes';
 
 export interface Pixels { data: Uint8ClampedArray; width: number; height: number }
-export type EditKind = 'colour' | 'missing';
+export type EditKind = 'colour' | 'missing' | 'bigger' | 'mirror';
 /** One change, with where it is (0–1 of the picture's width/height) so the reveal can circle it. */
 export interface DetailEdit { kind: EditKind; label: string; box: { x: number; y: number; w: number; h: number } }
+export interface DetailOptions {
+  /** Which kinds of mistake may be used (default: all). */
+  kinds?: EditKind[];
+}
 
-const LABEL: Record<EditKind, string> = { colour: 'Wrong colour', missing: 'Missing detail' };
+const LABEL: Record<EditKind, string> = { colour: 'Wrong colour', missing: 'Missing detail', bigger: 'Wrong size', mirror: 'Mirrored' };
+const ALL_KINDS: EditKind[] = ['colour', 'missing', 'bigger', 'mirror'];
+
+interface Box { x0: number; y0: number; x1: number; y1: number }
+
+/** The box around the picture's solid pixels. */
+export function opaqueBox(px: Pixels): Box | null {
+  const { data, width, height } = px;
+  let x0 = width, y0 = height, x1 = -1, y1 = -1;
+  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+    if (data[(y * width + x) * 4 + 3] < 128) continue;
+    if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+  }
+  return x1 < 0 ? null : { x0, y0, x1, y1 };
+}
+
+/**
+ * How different the picture looks mirrored (0 = perfectly symmetric, 1 = nothing matches).
+ * Official artwork is usually 0.25–0.85 (pose and lighting); under ~0.15 a flip wouldn't be noticed.
+ */
+export function asymmetry(px: Pixels, box: Box): number {
+  const { data, width } = px;
+  let diff = 0, n = 0;
+  const step = Math.max(1, Math.round((box.x1 - box.x0) / 220));
+  for (let y = box.y0; y <= box.y1; y += step) for (let x = box.x0; x <= box.x1; x += step) {
+    const i = (y * width + x) * 4, j = (y * width + (box.x0 + box.x1 - x)) * 4;
+    const a = data[i + 3] >= 128, b = data[j + 3] >= 128;
+    if (!a && !b) continue;
+    n++;
+    if (a !== b) diff++;
+    else diff += Math.min(1, Math.hypot(data[i] - data[j], data[i + 1] - data[j + 1], data[i + 2] - data[j + 2]) / 150);
+  }
+  return n ? diff / n : 0;
+}
+
+/** The picture flipped left-to-right about its own middle (so it stays in the same place). */
+function mirrored(px: Pixels, box: Box): Uint8ClampedArray {
+  const { data, width } = px;
+  const out = new Uint8ClampedArray(data);
+  for (let y = box.y0; y <= box.y1; y++) for (let x = box.x0; x <= box.x1; x++) {
+    const i = (y * width + x) * 4, j = (y * width + (box.x0 + box.x1 - x)) * 4;
+    out[i] = data[j]; out[i + 1] = data[j + 1]; out[i + 2] = data[j + 2]; out[i + 3] = data[j + 3];
+  }
+  return out;
+}
+
+/**
+ * One spot drawn bigger: a smooth magnify inside a circle (strongest in the
+ * middle, none at the edge, so there's no seam). Colours are blended with
+ * their see-through-ness taken into account, so edges don't go dark.
+ */
+function magnified(px: Pixels, cx: number, cy: number, R: number, m: number): Uint8ClampedArray {
+  const { data, width, height } = px;
+  const out = new Uint8ClampedArray(data);
+  const at = (x: number, y: number) => (Math.min(height - 1, Math.max(0, y)) * width + Math.min(width - 1, Math.max(0, x))) * 4;
+  for (let y = Math.max(0, Math.floor(cy - R)); y <= Math.min(height - 1, Math.ceil(cy + R)); y++) {
+    for (let x = Math.max(0, Math.floor(cx - R)); x <= Math.min(width - 1, Math.ceil(cx + R)); x++) {
+      const dx = x + 0.5 - cx, dy = y + 0.5 - cy, r = Math.hypot(dx, dy);
+      if (r >= R) continue;
+      const t = r / R, k = 1 / m + (1 - 1 / m) * t * t;
+      const sx = cx + dx * k - 0.5, sy = cy + dy * k - 0.5;
+      const x0 = Math.floor(sx), y0 = Math.floor(sy), fx = sx - x0, fy = sy - y0;
+      const taps = [at(x0, y0), at(x0 + 1, y0), at(x0, y0 + 1), at(x0 + 1, y0 + 1)];
+      const wts = [(1 - fx) * (1 - fy), fx * (1 - fy), (1 - fx) * fy, fx * fy];
+      let rr = 0, gg = 0, bb = 0, aa = 0;
+      for (let q = 0; q < 4; q++) {
+        const i = taps[q], al = data[i + 3] * wts[q];
+        rr += data[i] * al; gg += data[i + 1] * al; bb += data[i + 2] * al; aa += al;
+      }
+      const o = (y * width + x) * 4;
+      if (aa > 0) { out[o] = rr / aa; out[o + 1] = gg / aa; out[o + 2] = bb / aa; }
+      out[o + 3] = aa;
+    }
+  }
+  return out;
+}
 
 interface Patch { cluster: number; pixels: number[]; x0: number; y0: number; x1: number; y1: number }
 
@@ -138,8 +220,13 @@ function surround(p: Patch, label: Int16Array, data: Uint8ClampedArray, width: n
  * Make `count` edited copies of a picture, each with one different small
  * mistake. Returns the copies and what changed where.
  */
-export function makeDetailEdits(src: Pixels, count = 3, rand: () => number = Math.random): { images: Pixels[]; edits: DetailEdit[] } {
+export function makeDetailEdits(src: Pixels, count = 3, rand: () => number = Math.random, opts: DetailOptions = {}): { images: Pixels[]; edits: DetailEdit[] } {
   const { data, width, height } = src;
+  const allow = new Set(opts.kinds ?? ALL_KINDS);
+  // At most one mirrored copy, and only when mirroring would actually show.
+  const whole = opaqueBox(src);
+  const mirror = allow.has('mirror') && !!whole && (count === 1 || rand() < 0.5 || !['colour', 'missing', 'bigger'].some((k) => allow.has(k as EditKind))) && asymmetry(src, whole) >= 0.15;
+  const spots = count - (mirror ? 1 : 0);
   const { label, light } = clusterColours(src, 9, rand);
   let opaque = 0;
   for (let i = 0; i < label.length; i++) if (label[i] >= 0) opaque++;
@@ -169,7 +256,7 @@ export function makeDetailEdits(src: Pixels, count = 3, rand: () => number = Mat
   // Prefer mid-sized details, spread around the picture, of different colour groups.
   const chosen: Patch[] = [];
   const pool = candidates.slice();
-  while (chosen.length < count && pool.length) {
+  while (chosen.length < spots && pool.length) {
     const weights = pool.map((p) => {
       const a = p.pixels.length / opaque;
       let w = Math.sqrt(a) * (chosen.some((c) => c.cluster === p.cluster) ? 0.35 : 1) * Math.min(2, Math.max(0.12, info.get(p)!.contrast / 80));
@@ -188,11 +275,46 @@ export function makeDetailEdits(src: Pixels, count = 3, rand: () => number = Mat
 
   const images: Pixels[] = [];
   const edits: DetailEdit[] = [];
-  chosen.forEach((p, n) => {
+  const pad = 0.025;
+  const boxOf = (x0: number, y0: number, x1: number, y1: number) => {
+    const a = Math.max(0, x0 / width - pad), b = Math.max(0, y0 / height - pad);
+    const c = Math.min(1, x1 / width + pad), d = Math.min(1, y1 / height + pad);
+    return { x: a, y: b, w: c - a, h: d - b };
+  };
+  // Usually one of the details is drawn bigger instead of recoloured.
+  const colourKinds = (['colour', 'missing'] as const).filter((k) => allow.has(k));
+  const biggerAt = allow.has('bigger') && chosen.length && (!colourKinds.length || rand() < 0.6) ? Math.floor(rand() * chosen.length) : -1;
+  // Eyes and other small dark spots can't be recoloured (they're with the outline), but drawn bigger they're the classic mistake.
+  const inkSpots = patches.filter((p) => {
+    if (!ink.has(p.cluster)) return false;
+    const a = p.pixels.length, bw = p.x1 - p.x0 + 1, bh = p.y1 - p.y0 + 1;
+    return a >= opaque * 0.001 && a <= opaque * 0.03 && bw >= 4 && bh >= 4 && a / (bw * bh) >= 0.35 && Math.max(bw, bh) / Math.min(bw, bh) <= 2.5;
+  });
+  const short = Math.min(width, height);
+  const bigger = (cx: number, cy: number, size: number) => {
+    const R = Math.min(short * 0.13, Math.max(short * 0.05, size * 0.85 + 4));
+    images.push({ data: magnified(src, cx, cy, R, 1.55), width, height });
+    edits.push({ kind: 'bigger', label: LABEL.bigger, box: boxOf(cx - R, cy - R, cx + R, cy + R) });
+  };
+  const centre = (p: Patch) => {
+    let sx = 0, sy = 0;
+    for (const i of p.pixels) { sx += (i % width) + 0.5; sy += ((i / width) | 0) + 0.5; }
+    return [sx / p.pixels.length, sy / p.pixels.length] as const;
+  };
+  chosen.forEach((p0, n) => {
+    if (n === biggerAt || !colourKinds.length) {
+      // An eye (if there's one away from the other mistakes) half the time; otherwise this detail.
+      const far = inkSpots.filter((s) => chosen.every((c, k) => k === n || Math.hypot((s.x0 + s.x1 - c.x0 - c.x1) / 2 / width, (s.y0 + s.y1 - c.y0 - c.y1) / 2 / height) >= 0.12));
+      const p = far.length && rand() < 0.5 ? far[Math.floor(rand() * far.length)] : p0;
+      const [cx, cy] = centre(p);
+      bigger(cx, cy, Math.max(p.x1 - p.x0, p.y1 - p.y0));
+      return;
+    }
+    const p = p0;
     const out = new Uint8ClampedArray(data);
     const { around, contrast } = info.get(p)!;
     // Alternate the two kinds; "missing" only where the detail clearly stands out (or the change wouldn't show).
-    const kind: EditKind = (n % 2 === 1 || rand() < 0.35) && around && contrast >= 70 ? 'missing' : 'colour';
+    const kind: EditKind = allow.has('missing') && (n % 2 === 1 || rand() < 0.35 || !allow.has('colour')) && around && contrast >= 70 ? 'missing' : 'colour';
     const avoid = new Set<number>([...ink, ...(around ? [around.cluster] : [])]);
     const area = grow(p, label, width, height, avoid);
     if (kind === 'missing' && around) {
@@ -220,18 +342,21 @@ export function makeDetailEdits(src: Pixels, count = 3, rand: () => number = Mat
       }
     }
     images.push({ data: out, width, height });
-    const pad = 0.025;
-    const x0 = Math.max(0, p.x0 / width - pad), y0 = Math.max(0, p.y0 / height - pad);
-    const x1 = Math.min(1, (p.x1 + 1) / width + pad), y1 = Math.min(1, (p.y1 + 1) / height + pad);
-    edits.push({ kind, label: LABEL[kind], box: { x: x0, y: y0, w: x1 - x0, h: y1 - y0 } });
+    edits.push({ kind, label: LABEL[kind], box: boxOf(p.x0, p.y0, p.x1 + 1, p.y1 + 1) });
   });
 
-  // Not enough details found (very plain picture): turn a small round spot a different colour instead.
-  while (images.length < count) {
+  // Not enough details found (very plain picture): change a small round spot instead.
+  while (images.length < spots) {
     const out = new Uint8ClampedArray(data);
     const opaqueIdx: number[] = [];
     for (let i = 0; i < label.length; i += 7) if (label[i] >= 0 && !ink.has(label[i])) opaqueIdx.push(i);
     const c = opaqueIdx[Math.floor(rand() * opaqueIdx.length)] ?? (width * height) >> 1;
+    if (!allow.has('colour') && allow.has('bigger')) {
+      // Eyes first, if any are left over.
+      const eye = inkSpots[images.length % Math.max(1, inkSpots.length)];
+      if (eye) { const [ex, ey] = centre(eye); bigger(ex, ey, Math.max(eye.x1 - eye.x0, eye.y1 - eye.y0)); } else bigger((c % width) + 0.5, ((c / width) | 0) + 0.5, short * 0.08);
+      continue;
+    }
     const cx = c % width, cy = (c / width) | 0, rad = Math.max(6, Math.round(Math.min(width, height) * 0.06));
     const shift = 120 + rand() * 120;
     for (let y = Math.max(0, cy - rad); y < Math.min(height, cy + rad); y++) for (let x = Math.max(0, cx - rad); x < Math.min(width, cx + rad); x++) {
@@ -243,6 +368,13 @@ export function makeDetailEdits(src: Pixels, count = 3, rand: () => number = Mat
     }
     images.push({ data: out, width, height });
     edits.push({ kind: 'colour', label: LABEL.colour, box: { x: Math.max(0, (cx - rad) / width - 0.02), y: Math.max(0, (cy - rad) / height - 0.02), w: (rad * 2) / width + 0.04, h: (rad * 2) / height + 0.04 } });
+  }
+
+  if (mirror && whole) {
+    // Placed among the others at random, so "Edit 3" isn't always the flipped one.
+    const at = Math.floor(rand() * (images.length + 1));
+    images.splice(at, 0, { data: mirrored(src, whole), width, height });
+    edits.splice(at, 0, { kind: 'mirror', label: LABEL.mirror, box: boxOf(whole.x0, whole.y0, whole.x1 + 1, whole.y1 + 1) });
   }
   return { images, edits };
 }

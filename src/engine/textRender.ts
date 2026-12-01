@@ -143,20 +143,31 @@ export function renderTextLayer(style: TextStyle, canvasWidth: number, scale: nu
     cache.set(key, hit);
     return hit;
   }
-  const px = style.fontSize * scale;
+  let px = style.fontSize * scale;
   const canvas = document.createElement('canvas');
   const ctx = canvas.getContext('2d')!;
   ctx.font = fontString(style, px);
-  const ls = style.letterSpacing * scale;
+  let ls = style.letterSpacing * scale;
   const supportsLS = 'letterSpacing' in ctx;
   if (supportsLS) (ctx as unknown as { letterSpacing: string }).letterSpacing = `${ls}px`;
   const runs = parseColourRuns(style.content);
   const upper = style.uppercase ? runs.plain.toUpperCase() : runs.plain;
-  const content = upper;
+  const content = style.singleLine ? upper.replace(/\s*\n\s*/g, ' ') : upper;
   // Colour runs only survive if upper-casing didn't change the length (e.g. ß → SS).
   const charColours = runs.colours && upper.length === runs.plain.length ? runs.colours : null;
-  const maxW = Math.max(px, style.boxWidth * canvasWidth * scale);
-  const allLines = wrapLines(ctx, content, maxW);
+  let maxW = Math.max(px, style.boxWidth * canvasWidth * scale);
+  if (style.singleLine) {
+    // One line, always: if it's wider than the box, the letters get smaller instead of wrapping.
+    maxW = style.boxWidth * canvasWidth * scale;
+    const wide = ctx.measureText(content).width;
+    if (wide > maxW && wide > 0) {
+      const k = (maxW / wide) * 0.995;
+      px = Math.max(1, px * k); ls *= k;
+      ctx.font = fontString(style, px);
+      if (supportsLS) (ctx as unknown as { letterSpacing: string }).letterSpacing = `${ls}px`;
+    }
+  }
+  const allLines = style.singleLine ? [content] : wrapLines(ctx, content, maxW);
   // Where each wrapped line starts in the plain text (for colour runs).
   const lineStart: number[] = [];
   { let pos = 0; for (const l of allLines) { const i = l ? content.indexOf(l, pos) : pos; lineStart.push(i < 0 ? pos : i); pos = (i < 0 ? pos : i) + l.length; } }
