@@ -72,16 +72,51 @@ export const SHINY_TITLE = 'SPOT THE\nREAL SHINY!';
 export const ODD_TITLE = 'ODD ONE OUT!';
 export const SHINY_GREEN = '#00E676';
 const LETTERS = ['A)', 'B)', 'C)', 'D)'];
+/** Archivo Black capital widths, per 100 px of font size (measured), for sizing labels without a canvas. */
+const ARCHIVO_CAPS: Record<string, number> = {
+  A: 78, B: 78, C: 78, D: 78, E: 72, F: 67, G: 83, H: 83, I: 39, J: 67, K: 83, L: 67, M: 94, N: 83, O: 83, P: 72, Q: 83, R: 78, S: 72,
+  T: 72, U: 83, V: 78, W: 100, X: 78, Y: 78, Z: 72, ' ': 33, '-': 33, '!': 33, '?': 61, '.': 33, ',': 33, "'": 30, '’': 30, '&': 83,
+};
+/** How wide a line of Archivo Black capitals is at `size` px (a close estimate). */
+export function capsWidth(text: string, size: number): number {
+  let w = 0;
+  for (const ch of text.toUpperCase()) w += ARCHIVO_CAPS[ch] ?? (/\d/.test(ch) ? 67 : 80);
+  return (w / 100) * size;
+}
+
 /**
- * Odd one out's reveal note: a navy pill with a green edge and white capitals,
- * a little wider than the card so a few words fit on one line.
+ * Odd one out's reveal note: a navy label with a green edge and white capitals
+ * across the bottom of the winning card. It's sized to stay on one line and
+ * inside the frame; a note too long for that goes onto two balanced lines in
+ * one label (never two separate boxes).
  */
-export function revealNoteStyle(note: string, tile: number, W: number): Partial<TextStyle> {
-  const size = Math.round(tile * (note.length > 18 ? 0.085 : 0.1));
+export function revealNoteStyle(note: string, tile: number, W: number, cardX = 0): Partial<TextStyle> {
+  const text = note.trim().replace(/\s+/g, ' ');
+  // As wide as a bit more than the card, but never past the edge of the video.
+  const maxW = Math.max(tile * 0.6, Math.min(tile * 1.25, (1 - 2 * Math.abs(cardX) - 0.05) * W));
+  const big = tile * 0.1, small = tile * 0.068;
+  const one = capsWidth(text, 1);
+  let content = text, size = Math.min(big, maxW / one);
+  if (size < small && text.includes(' ')) {
+    // Two lines, split where they come out most even.
+    const words = text.split(' ');
+    let best = { a: text, b: '', w: Infinity };
+    for (let i = 1; i < words.length; i++) {
+      const a = words.slice(0, i).join(' '), b = words.slice(i).join(' ');
+      const w = Math.max(capsWidth(a, 1), capsWidth(b, 1));
+      if (w < best.w) best = { a, b, w };
+    }
+    content = `${best.a}\n${best.b}`;
+    size = Math.min(big, maxW / best.w);
+  }
+  size = Math.max(Math.round(tile * 0.05), Math.floor(size));
+  const longest = Math.max(...content.split('\n').map((l) => capsWidth(l, size)));
   return {
-    content: note, fontFamily: 'Archivo Black', fontSize: size, color: '#ffffff', uppercase: true, lineHeight: 1.05,
+    content, fontFamily: 'Archivo Black', fontSize: size, color: '#ffffff', uppercase: true, lineHeight: 1.08, letterSpacing: 0,
     background: '#1b2a57', backgroundBorder: SHINY_GREEN, backgroundBorderWidth: 6, backgroundPadding: Math.round(size * 0.45), backgroundRadius: Math.round(size * 0.6),
-    boxWidth: Math.min(0.92, (tile * 1.15) / W), align: 'center', shadowColor: 'rgba(0,0,0,0.35)', shadowOffsetY: 6,
+    backgroundBlock: true,
+    // A little slack so the line never wraps by itself.
+    boxWidth: Math.min(0.98, (longest * 1.08 + 8) / W), align: 'center', shadowColor: 'rgba(0,0,0,0.35)', shadowOffsetY: 6,
   };
 }
 
@@ -379,7 +414,7 @@ export function buildQuiz(p: Project, rounds: QuizRound[], o: QuizOptions): { pr
         const note = (r.note ?? '').trim();
         if (note) {
           const at = thinkEnd + 0.15;
-          const label = text(at, s + len - at, y + (L.tile * 0.5) / H, x, revealNoteStyle(note, L.tile, W), { in: 'pop', duration: 0.35 });
+          const label = text(at, s + len - at, y + (L.tile * 0.5) / H, x, revealNoteStyle(note, L.tile, W, x), { in: 'pop', duration: 0.35 });
           label.name = 'Reveal note';
           put(T.note, label);
         }

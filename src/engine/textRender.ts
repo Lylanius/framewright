@@ -193,8 +193,8 @@ export function renderTextLayer(style: TextStyle, canvasWidth: number, scale: nu
       ctx.fill();
       if (bw > 0 && style.backgroundBorder) { ctx.lineWidth = bw; ctx.strokeStyle = style.backgroundBorder; ctx.stroke(); }
     };
-    if (style.backgroundFull) {
-      // Buttons: a little taller than per-line labels.
+    if (style.backgroundFull || style.backgroundBlock) {
+      // Buttons (and multi-line labels): one box round the whole block, a little taller than per-line labels.
       roundRect(ctx, margin - bgPad + bw / 2, margin - bgPad * 0.7 + bw / 2, blockW + bgPad * 2 - bw, lineH * allLines.length + bgPad * 1.4 - bw, style.backgroundRadius * scale);
       paint();
     } else {

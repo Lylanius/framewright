@@ -216,6 +216,8 @@ export interface TextStyle {
   backgroundBorderWidth?: number;
   /** One background box the full box width (buttons) instead of one per line. */
   backgroundFull?: boolean;
+  /** One background box around all the lines, as wide as the longest line (labels that wrap). */
+  backgroundBlock?: boolean;
   /** Spoken-word highlighting (captions). */
   highlightMode?: HighlightMode;
   highlightColor?: string;

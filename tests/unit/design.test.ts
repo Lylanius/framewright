@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { createShapeClip, createTextClip, defaultShape } from '../../src/core/defaults';
 import { motionState } from '../../src/core/motion';
 import { parseProject, serializeProject } from '../../src/core/projectIO';
-import { answerScale, answerSlots, buildQuiz, introSubtitle, isGridKind, ODD_TITLE, shinyLayout, SHINY_GREEN, fitAnswerScale, DEFAULT_QUIZ, introLength, pictureScale, quizLength, roundLength, zoomCrop } from '../../src/core/quiz';
+import { answerScale, answerSlots, buildQuiz, capsWidth, introSubtitle, isGridKind, ODD_TITLE, revealNoteStyle, shinyLayout, SHINY_GREEN, fitAnswerScale, DEFAULT_QUIZ, introLength, pictureScale, quizLength, roundLength, zoomCrop } from '../../src/core/quiz';
 import { valueAt } from '../../src/core/keyframes';
 import { maskValue } from '../../src/core/masks';
 import { SFX, wavBytes } from '../../src/core/sfx';
@@ -318,6 +318,28 @@ describe('quiz maker', () => {
     expect(atZero.find((c) => c.text?.content === ODD_TITLE)).toBeTruthy();
     expect(atZero.filter((c) => c.name.startsWith('Cover card'))).toHaveLength(4);
     for (const t of r.project.tracks) { const cs = [...t.clips].sort((a, b) => a.start - b.start); for (let i = 1; i < cs.length; i++) expect(cs[i].start).toBeGreaterThanOrEqual(cs[i - 1].start + cs[i - 1].duration - 1e-6); }
+  });
+  it('reveal note: one line when it fits, otherwise two even lines in one label — always inside the frame', () => {
+    const W = 1080, H = 1920, L = shinyLayout(W, H);
+    expect(capsWidth('FRIENDSHIP EVOLUTION', 100)).toBeCloseTo(1372, -1); // matches the real font
+    for (const x of [L.tiles[0].x, L.tiles[1].x]) {
+      const inside = (st: ReturnType<typeof revealNoteStyle>) => {
+        const lines = st.content!.split('\n');
+        const w = Math.max(...lines.map((l) => capsWidth(l, st.fontSize!))) + 2 * (st.backgroundPadding! + st.backgroundBorderWidth!);
+        expect(Math.abs(x) * W + w / 2, st.content).toBeLessThanOrEqual(W / 2);
+        // The renderer's wrap width is wider than every line, so it never adds a break of its own.
+        for (const l of lines) expect(capsWidth(l, st.fontSize!)).toBeLessThan(st.boxWidth! * W);
+        expect(st.backgroundBlock).toBe(true);
+        return lines;
+      };
+      expect(inside(revealNoteStyle('Friendship evolution', L.tile, W, x))).toEqual(['Friendship evolution']);
+      expect(inside(revealNoteStyle('Only dragon-type', L.tile, W, x))).toHaveLength(1);
+      expect(revealNoteStyle('Friendship evolution', L.tile, W, x).fontSize).toBeGreaterThanOrEqual(Math.round(L.tile * 0.068));
+      const two = inside(revealNoteStyle('The only one that can’t evolve by trading', L.tile, W, x));
+      expect(two).toHaveLength(2);
+      const [a, b] = two.map((l) => capsWidth(l, 1));
+      expect(Math.max(a, b) / Math.min(a, b)).toBeLessThan(1.6); // evenly split
+    }
   });
   it('Pokédex numbers and artwork addresses', () => {
     expect(parseDex('25')).toBe(25);

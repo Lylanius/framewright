@@ -286,7 +286,7 @@ test('odd one out: Pokédex numbers fill the four cards, reveal note shows on th
   expect(await page.locator('.shiny-slot img').evaluateAll((els) => els.every((e) => (e as HTMLImageElement).src.startsWith('blob:')))).toBe(true);
   await expect(page.locator('.shiny-answer')).toContainText(/Odd one out is [ABCD]/);
   const letter = (await page.locator('.shiny-answer b').textContent())!;
-  await page.getByLabel('Round 1 reveal note').fill('Only dragon-type');
+  await page.getByLabel('Round 1 reveal note').fill('Friendship evolution');
   await page.locator('.shiny-round').scrollIntoViewIfNeeded();
   await page.screenshot({ path: `test-results/odd-maker-${tag}.png` });
   // Shuffle moves the odd one out to another letter (try a few times — it can land on the same one).
@@ -310,7 +310,7 @@ test('odd one out: Pokédex numbers fill the four cards, reveal note shows on th
       title: clips.find((c: any) => c.text?.content === 'ODD ONE OUT!') ? true : false,
     };
   });
-  expect(info).toEqual({ images: 4, note: 'Only dragon-type', green: winner, sparkles: 0, title: true });
+  expect(info).toEqual({ images: 4, note: 'Friendship evolution', green: winner, sparkles: 0, title: true });
   const canvas = page.locator('.preview canvas, canvas.preview-canvas, .stage canvas').first();
   const shot = async (t: number, name: string) => {
     await page.evaluate((time) => { (window as any).__fw.time.getState().setTime(time); (window as any).__fw.app.getState().player?.seek(time); }, t);
