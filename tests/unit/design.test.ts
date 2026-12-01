@@ -252,13 +252,20 @@ describe('quiz maker', () => {
       const title = atZero.find((c) => c.text?.content === o.title)!;
       expect(title.motion?.in ?? 'none').toBe('none');
       expect(title.transform.y).toBeLessThan(-0.3);
-      expect(title.duration).toBeCloseTo(frame);
+      if (intro) expect(title.duration).toBeCloseTo(frame);
       // All four pictures, cards, letters and buttons, fully shown.
       expect(four.every((m) => atZero.some((c) => c.mediaId === m.id))).toBe(true);
-      expect(atZero.filter((c) => c.name.startsWith('Cover card'))).toHaveLength(4);
+      // With an intro: one still "cover" frame. Without: round 1 itself is fully on screen from the first frame.
+      expect(atZero.filter((c) => c.name.startsWith(intro ? 'Cover card' : 'Card '))).toHaveLength(4);
       for (const ch of 'ABCD') expect(atZero.filter((c) => c.text?.content === ch)).toHaveLength(2); // badge + button
+      if (!intro) {
+        expect(all.some((c) => c.name.startsWith('Cover'))).toBe(false);
+        expect(title.duration).toBeGreaterThan(5); // the real title, not a one-frame still
+      }
       for (const c of atZero) {
-        expect(c.keyframes.opacity, c.name).toBeUndefined();
+        // Fully shown now (the wrong ones only fade at the reveal).
+        expect(c.keyframes.opacity?.[0].v ?? 1, c.name).toBe(1);
+        if (c.keyframes.opacity) expect(c.keyframes.opacity[1].t, c.name).toBeGreaterThan(5);
         expect(c.motion?.in ?? 'none', c.name).toBe('none');
       }
       // Not the intro's title card, and no green "right answer" yet.

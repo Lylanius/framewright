@@ -228,8 +228,8 @@ test('spot the real shiny: two pictures in, decoys made, four-card quiz out', as
     await canvas.screenshot({ path: `test-results/shiny-${name}-${tag}.png` });
   };
   await shot(0, 'cover');
-  await shot(5, 'question');
-  await shot(10, 'reveal');
+  await shot(3, 'question');
+  await shot(7, 'reveal');
 });
 
 test('Templates is the first tool', async ({ page, isMobile }) => {
@@ -263,6 +263,8 @@ test('odd one out: Pokédex numbers fill the four cards, reveal note shows on th
   await openQuizMaker(page, isMobile);
   await page.getByRole('radio', { name: 'Odd one out' }).click();
   await expect(page.getByLabel('Quiz title')).toHaveValue('ODD ONE OUT!');
+  // Opens straight on the grid: no intro unless you tick it.
+  await expect(page.getByLabel('Start with an intro')).not.toBeChecked();
   // Slot names, with the odd one out marked green.
   await expect(page.locator('.shiny-name')).toHaveText(['Odd one out', 'Match 1', 'Match 2', 'Match 3']);
   await expect(page.locator('.shiny-name.real')).toHaveText('Odd one out');
@@ -317,7 +319,16 @@ test('odd one out: Pokédex numbers fill the four cards, reveal note shows on th
     await canvas.screenshot({ path: `test-results/odd-${name}-${tag}.png` });
   };
   await shot(0, 'cover');
-  await shot(10, 'reveal');
+  // The very first frame already shows the four cards (white) and their yellow letter badges.
+  const first = await canvas.evaluate((c: HTMLCanvasElement) => {
+    const t = document.createElement('canvas'); t.width = 90; t.height = 160;
+    const x = t.getContext('2d')!; x.drawImage(c, 0, 0, 90, 160);
+    const d = x.getImageData(0, 0, 90, 160).data; let white = 0;
+    for (let i = 0; i < d.length; i += 4) if (d[i] > 225 && d[i + 1] > 225 && d[i + 2] > 225) white++;
+    return white;
+  });
+  expect(first).toBeGreaterThan(1500);
+  await shot(7, 'reveal');
   // The picture can be read back (a canvas holding another website's picture would refuse) — so exporting works.
   const readable = await canvas.evaluate((c: HTMLCanvasElement) => { try { return c.toDataURL('image/png').length > 1000; } catch { return false; } });
   expect(readable).toBe(true);

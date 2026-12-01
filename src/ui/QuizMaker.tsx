@@ -97,7 +97,8 @@ export function QuizMaker({ onClose }: { onClose: () => void }) {
   const shinyShown = gridRounds[shinyShownIndex] ?? gridRounds[0];
   // Switching quiz type swaps the title too, unless you've typed your own.
   const TITLES: Record<QuizKind, string> = { guess: DEFAULT_QUIZ.title, shiny: SHINY_TITLE, odd: ODD_TITLE };
-  const setKind = (kind: QuizKind) => set({ kind, title: Object.values(TITLES).includes(opts.title) ? TITLES[kind] : opts.title });
+  // The four-picture quizzes open straight on the grid (no intro) — tick "Start with an intro" to add one back.
+  const setKind = (kind: QuizKind) => set({ kind, title: Object.values(TITLES).includes(opts.title) ? TITLES[kind] : opts.title, intro: !isGridKind(kind) });
 
   const make = async () => {
     if (!readyCount) {

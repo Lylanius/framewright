@@ -293,8 +293,9 @@ export function buildQuiz(p: Project, rounds: QuizRound[], o: QuizOptions): { pr
 
   // Four-card quizzes' cover (the video's first frame, used as its thumbnail): round 1's
   // question with everything in place — the title sharp at the top and all four cards
-  // and A–D buttons fully shown. One frame, then the video plays as normal.
-  const shinyCover = shiny && start0 < 1e-6 ? 1 / p.settings.fps : 0;
+  // and A–D buttons fully shown. One frame, then the intro plays.
+  // (Without an intro there's no need: round 1 is already fully on screen from the first frame.)
+  const shinyCover = shiny && intro && start0 < 1e-6 ? 1 / p.settings.fps : 0;
   if (shiny) rounds.forEach((r, k) => {
     const s = roundsStart + k * len, thinkEnd = s + INTRO + o.thinkSeconds, H = p.settings.height;
     const L = shinyLayout(W, H), navy = '#1b2a57';
@@ -306,6 +307,10 @@ export function buildQuiz(p: Project, rounds: QuizRound[], o: QuizOptions): { pr
     const buttonStyle = (i: number): Partial<TextStyle> => ({ content: 'ABCD'[i], fontFamily: 'Archivo Black', fontSize: Math.round(W * 0.055), color: navy, background: '#ffffff', backgroundBorder: navy, backgroundBorderWidth: 5, backgroundPadding: 20, backgroundRadius: 28, backgroundFull: true, boxWidth: L.btnWidth - BTN_EDGE, align: 'center' });
     const badgeAt = (i: number) => ({ x: L.tiles[i].x - (L.tile * 0.36) / W, y: L.tiles[i].y - (L.tile * 0.36) / H });
     const variants = (r.variants ?? []).slice(0, 4);
+    // No intro: round 1 opens with the whole grid already in place — title, cards, pictures,
+    // letters and buttons all on the very first frame (no pop-in), so viewers see all four straight away.
+    const instant = k === 0 && !intro;
+    const appear = (m: Partial<ClipMotion>): Partial<ClipMotion> => (instant ? { in: 'none' } : m);
     if (k === 0 && shinyCover) {
       const still: Partial<ClipMotion> = { in: 'none' };
       const named = (c: Clip, n: string) => { c.name = n; return c; };
@@ -328,33 +333,34 @@ export function buildQuiz(p: Project, rounds: QuizRound[], o: QuizOptions): { pr
         put(T.answer + i, named(text(start0, shinyCover, L.buttons[i].y, L.buttons[i].x, buttonStyle(i), still), `Cover button ${'ABCD'[i]}`));
       });
     }
-    // Without an intro, round 1's title starts just after the cover frame.
-    const t0 = k === 0 && shinyCover && !intro ? s + shinyCover : s;
-    put(T.title, text(t0, s + len - t0, -0.37, 0, shinyTitle, k === 0 ? firstIn : { in: 'pop', duration: 0.35 }));
-    if (o.showRound) put(T.round, text(s + 0.15, len - 0.15, -0.298, 0, roundStyle, { in: 'fade' }));
+    put(T.title, text(s, len, -0.37, 0, shinyTitle, appear(k === 0 ? firstIn : { in: 'pop', duration: 0.35 })));
+    const rs = instant ? s : s + 0.15;
+    if (o.showRound) put(T.round, text(rs, s + len - rs, -0.298, 0, roundStyle, appear({ in: 'fade' })));
     // At the reveal the three wrong ones fade back so the winner stands out.
     const dim = (c: Clip, wrong: boolean) => { if (wrong) c.keyframes = { ...c.keyframes, opacity: [{ t: 0, v: 1, ease: 'hold' }, { t: thinkEnd - c.start, v: 1, ease: 'easeOut' }, { t: thinkEnd - c.start + 0.4, v: 0.3, ease: 'linear' }] }; return c; };
     variants.forEach((m, i) => {
-      const { x, y } = L.tiles[i], wrong = i !== r.correct, at = s + 0.25 + i * 0.1;
+      // Cards pop in one after another (or are simply there, when round 1 opens the video).
+      const { x, y } = L.tiles[i], wrong = i !== r.correct, at = instant ? s : s + 0.25 + i * 0.1;
       const card = createShapeClip(cardStyle, at, s + len - at);
       card.name = `Card ${'ABCD'[i]}`;
       card.transform = { ...card.transform, x, y };
-      card.motion = motion({ in: 'pop' });
+      card.motion = motion(appear({ in: 'pop' }));
       put(T.card + i, dim(card, wrong));
-      const pic = createClipFromMedia(m, at + 0.08);
+      const pic = createClipFromMedia(m, instant ? s : at + 0.08);
       pic.duration = s + len - pic.start;
       pic.fit = 'contain';
       pic.transform = { ...pic.transform, x, y, scale: pictureScale(q, m, L.tile * 0.8) };
-      pic.motion = motion({ in: 'pop' });
+      pic.motion = motion(appear({ in: 'pop' }));
       put(T.variant + i, dim(pic, wrong));
       // Letter badge on the card's top-left corner.
-      const badge = text(at + 0.12, s + len - at - 0.12, badgeAt(i).y, badgeAt(i).x, badgeStyle(i), { in: 'pop' });
+      const ba = instant ? s : at + 0.12;
+      const badge = text(ba, s + len - ba, badgeAt(i).y, badgeAt(i).x, badgeStyle(i), appear({ in: 'pop' }));
       put(T.letter + i, dim(badge, wrong));
       // Answer buttons: plain A–D; the right one turns solid green with white text.
-      const b = L.buttons[i], bs = s + 0.6 + i * 0.08;
+      const b = L.buttons[i], bs = instant ? s : s + 0.6 + i * 0.08;
       const base = buttonStyle(i);
       const end = wrong ? s + len : thinkEnd + 0.2;
-      put(T.answer + i, dim(text(bs, end - bs, b.y, b.x, base, { in: 'pop' }), wrong));
+      put(T.answer + i, dim(text(bs, end - bs, b.y, b.x, base, appear({ in: 'pop' })), wrong));
       if (!wrong) {
         put(T.right, text(thinkEnd, s + len - thinkEnd, b.y, b.x, { ...base, background: SHINY_GREEN, backgroundBorder: '#ffffff', color: '#ffffff' }, { in: 'pop', loop: 'pulse', speed: 0.8 }));
         const glow = createShapeClip({ ...defaultShape('rect'), width: L.tile, height: L.tile, radius: L.tile * 0.1, fill: 'transparent', stroke: SHINY_GREEN, strokeWidth: 16, glow: 34, glowColor: SHINY_GREEN }, thinkEnd, s + len - thinkEnd);
