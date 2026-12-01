@@ -20,15 +20,27 @@ export interface QuizRound {
   focus?: { x: number; y: number };
   /** Four-picture rounds (spot the shiny, odd one out): the pictures in the order shown (A, B, C, D); `correct` is the winner. */
   variants?: MediaItem[];
-  /** Odd one out: a short line shown with the winning card at the reveal, e.g. "ONLY DRAGON-TYPE". */
+  /** Four-picture rounds: a short line shown with the winning card at the reveal, e.g. "ONLY DRAGON-TYPE". */
   note?: string;
+  /**
+   * Detail detective: where each picture's deliberate mistake is (0–1 of the picture's width/height),
+   * in the same order as `variants`; circled at the reveal. null = no mistake (the real one).
+   */
+  marks?: (MarkBox | null)[];
   /** 'zoom' mode: this round's own zoom (overrides the quiz-wide setting). */
   zoom?: number;
 }
 
-export type QuizKind = 'guess' | 'shiny' | 'odd';
+/** A spot on a picture, as fractions of its width and height. */
+export interface MarkBox { x: number; y: number; w: number; h: number }
+/**
+ * Quiz types. 'guess' = who's that? (one picture, text answers). The rest use four picture cards A–D:
+ * 'shiny' = spot the real shiny, 'odd' = odd one out, 'fake' = spot the fake shiny (three real
+ * shinies and one fan recolour), 'detail' = detail detective (the real one among three with a mistake).
+ */
+export type QuizKind = 'guess' | 'shiny' | 'odd' | 'fake' | 'detail';
 /** Quiz types laid out as four picture cards. */
-export const isGridKind = (k?: QuizKind) => k === 'shiny' || k === 'odd';
+export const isGridKind = (k?: QuizKind) => !!k && k !== 'guess';
 
 export interface QuizOptions {
   title: string;
@@ -70,6 +82,14 @@ export const DEFAULT_QUIZ: Omit<QuizOptions, 'sounds'> = {
 
 export const SHINY_TITLE = 'SPOT THE\nREAL SHINY!';
 export const ODD_TITLE = 'ODD ONE OUT!';
+export const FAKE_TITLE = 'SPOT THE\nFAKE SHINY!';
+export const DETAIL_TITLE = 'DETAIL\nDETECTIVE!';
+/** The default title for each quiz type. */
+export const QUIZ_TITLES: Record<QuizKind, string> = {
+  guess: "WHO'S THAT\nPOKÉMON?", shiny: SHINY_TITLE, odd: ODD_TITLE, fake: FAKE_TITLE, detail: DETAIL_TITLE,
+};
+/** A short question under the title, where the title alone doesn't say what to look for. */
+export const QUIZ_HINTS: Partial<Record<QuizKind, string>> = { fake: 'One of these is a fan recolour', detail: 'Only one is drawn right' };
 export const SHINY_GREEN = '#00E676';
 const LETTERS = ['A)', 'B)', 'C)', 'D)'];
 /** Archivo Black capital widths, per 100 px of font size (measured), for sizing labels without a canvas. */
@@ -260,8 +280,8 @@ export function buildQuiz(p: Project, rounds: QuizRound[], o: QuizOptions): { pr
 
   // Tracks, back to front (clips on one track can't overlap, so each layer gets its own).
   const names = ['Quiz burst', 'Quiz picture', 'Quiz ring', 'Answer A', 'Answer B', 'Answer C', 'Answer D', 'Right answer', 'Quiz round', 'Quiz title', 'Quiz countdown', 'Intro burst', 'Intro title', 'Intro subtitle',
-    'Card A', 'Card B', 'Card C', 'Card D', 'Picture A', 'Picture B', 'Picture C', 'Picture D', 'Letter A', 'Letter B', 'Letter C', 'Letter D', 'Winner glow', 'Shiny sparkles', 'Reveal note'];
-  const T = { burst: 0, picture: 1, ring: 2, answer: 3, right: 7, round: 8, title: 9, countdown: 10, introBurst: 11, introTitle: 12, introSub: 13, card: 14, variant: 18, letter: 22, glow: 26, sparkles: 27, note: 28 };
+    'Card A', 'Card B', 'Card C', 'Card D', 'Picture A', 'Picture B', 'Picture C', 'Picture D', 'Letter A', 'Letter B', 'Letter C', 'Letter D', 'Winner glow', 'Shiny sparkles', 'Reveal note', 'Spot 1', 'Spot 2', 'Spot 3', 'Spot 4'];
+  const T = { burst: 0, picture: 1, ring: 2, answer: 3, right: 7, round: 8, title: 9, countdown: 10, introBurst: 11, introTitle: 12, introSub: 13, card: 14, variant: 18, letter: 22, glow: 26, sparkles: 27, note: 28, mark: 29 };
   const tracks: Track[] = names.map((n) => createTrack('visual', n));
   const put = (i: number, c: Clip) => { tracks[i].clips.push(c); };
   const audio: Clip[] = [], swoosh: Clip[] = [], voice: Clip[] = [];
@@ -336,7 +356,10 @@ export function buildQuiz(p: Project, rounds: QuizRound[], o: QuizOptions): { pr
     const L = shinyLayout(W, H), navy = '#1b2a57';
     const firstIn: Partial<ClipMotion> = intro ? { in: 'fade', duration: FADE } : { in: 'slam', duration: 0.7 };
     const shinyTitle = { ...titleStyle, fontSize: Math.round(W * 0.085) };
-    const roundStyle: Partial<TextStyle> = { content: `Round ${o.firstRound + k}`, fontFamily: 'Archivo Black', fontSize: Math.round(W * 0.036), color: '#ffffff', strokeColor: '#1f4fb8', strokeWidth: 5 };
+    // "Round 3", plus the question where the title doesn't say it ("Only one is drawn right").
+    const hint = QUIZ_HINTS[o.kind ?? 'guess'];
+    const roundText = [o.showRound ? `Round ${o.firstRound + k}` : '', hint ?? ''].filter(Boolean).join(' · ');
+    const roundStyle: Partial<TextStyle> = { content: roundText, fontFamily: 'Archivo Black', fontSize: Math.round(W * 0.036), color: '#ffffff', strokeColor: '#1f4fb8', strokeWidth: 5, boxWidth: 0.92 };
     const cardStyle: ShapeStyle = { ...defaultShape('rect'), width: L.tile, height: L.tile, radius: L.tile * 0.1, fill: '#ffffff', fill2: '#dfeaff', stroke: navy, strokeWidth: 7, shadow: 10 };
     const badgeStyle = (i: number): Partial<TextStyle> => ({ content: 'ABCD'[i], fontFamily: 'Archivo Black', fontSize: Math.round(L.tile * 0.13), color: navy, background: o.accent, backgroundBorder: navy, backgroundBorderWidth: 5, backgroundPadding: Math.round(L.tile * 0.035), backgroundRadius: Math.round(L.tile * 0.05), backgroundFull: true, boxWidth: (L.tile * 0.11) / W, align: 'center' });
     const buttonStyle = (i: number): Partial<TextStyle> => ({ content: 'ABCD'[i], fontFamily: 'Archivo Black', fontSize: Math.round(W * 0.055), color: navy, background: '#ffffff', backgroundBorder: navy, backgroundBorderWidth: 5, backgroundPadding: 20, backgroundRadius: 28, backgroundFull: true, boxWidth: L.btnWidth - BTN_EDGE, align: 'center' });
@@ -350,7 +373,7 @@ export function buildQuiz(p: Project, rounds: QuizRound[], o: QuizOptions): { pr
       const still: Partial<ClipMotion> = { in: 'none' };
       const named = (c: Clip, n: string) => { c.name = n; return c; };
       put(T.title, named(text(start0, shinyCover, -0.37, 0, shinyTitle, still), 'Cover title'));
-      if (o.showRound) put(T.round, named(text(start0, shinyCover, -0.298, 0, roundStyle, still), 'Cover round'));
+      if (roundText) put(T.round, named(text(start0, shinyCover, -0.298, 0, roundStyle, still), 'Cover round'));
       variants.forEach((m, i) => {
         const { x, y } = L.tiles[i];
         const card = createShapeClip(cardStyle, start0, shinyCover);
@@ -370,9 +393,12 @@ export function buildQuiz(p: Project, rounds: QuizRound[], o: QuizOptions): { pr
     }
     put(T.title, text(s, len, -0.37, 0, shinyTitle, appear(k === 0 ? firstIn : { in: 'pop', duration: 0.35 })));
     const rs = instant ? s : s + 0.15;
-    if (o.showRound) put(T.round, text(rs, s + len - rs, -0.298, 0, roundStyle, appear({ in: 'fade' })));
+    if (roundText) put(T.round, text(rs, s + len - rs, -0.298, 0, roundStyle, appear({ in: 'fade' })));
     // At the reveal the three wrong ones fade back so the winner stands out.
-    const dim = (c: Clip, wrong: boolean) => { if (wrong) c.keyframes = { ...c.keyframes, opacity: [{ t: 0, v: 1, ease: 'hold' }, { t: thinkEnd - c.start, v: 1, ease: 'easeOut' }, { t: thinkEnd - c.start + 0.4, v: 0.3, ease: 'linear' }] }; return c; };
+    // (Detail detective fades them less, so the circled mistakes can still be seen.)
+    const faded = o.kind === 'detail' ? 0.6 : 0.3;
+    const dim = (c: Clip, wrong: boolean) => { if (wrong) c.keyframes = { ...c.keyframes, opacity: [{ t: 0, v: 1, ease: 'hold' }, { t: thinkEnd - c.start, v: 1, ease: 'easeOut' }, { t: thinkEnd - c.start + 0.4, v: faded, ease: 'linear' }] }; return c; };
+    let spot = 0;
     variants.forEach((m, i) => {
       // Cards pop in one after another (or are simply there, when round 1 opens the video).
       const { x, y } = L.tiles[i], wrong = i !== r.correct, at = instant ? s : s + 0.25 + i * 0.1;
@@ -399,7 +425,7 @@ export function buildQuiz(p: Project, rounds: QuizRound[], o: QuizOptions): { pr
       if (!wrong) {
         put(T.right, text(thinkEnd, s + len - thinkEnd, b.y, b.x, { ...base, background: SHINY_GREEN, backgroundBorder: '#ffffff', color: '#ffffff' }, { in: 'pop', loop: 'pulse', speed: 0.8 }));
         const glow = createShapeClip({ ...defaultShape('rect'), width: L.tile, height: L.tile, radius: L.tile * 0.1, fill: 'transparent', stroke: SHINY_GREEN, strokeWidth: 16, glow: 34, glowColor: SHINY_GREEN }, thinkEnd, s + len - thinkEnd);
-        glow.name = o.kind === 'odd' ? 'Odd one out glow' : 'Shiny glow';
+        glow.name = ({ odd: 'Odd one out glow', fake: 'Fake glow', detail: 'Real one glow' } as Record<string, string>)[o.kind ?? ''] ?? 'Shiny glow';
         glow.transform = { ...glow.transform, x, y };
         glow.motion = motion({ in: 'pop', loop: 'pulse', speed: 0.8 });
         put(T.glow, glow);
@@ -410,7 +436,7 @@ export function buildQuiz(p: Project, rounds: QuizRound[], o: QuizOptions): { pr
           sp.motion = motion({ in: 'fade', duration: 0.2 });
           put(T.sparkles, sp);
         }
-        // Odd one out: the reveal note, as a label across the bottom edge of the winning card.
+        // The reveal note, as a label across the bottom edge of the winning card.
         const note = (r.note ?? '').trim();
         if (note) {
           const at = thinkEnd + 0.15;
@@ -418,6 +444,19 @@ export function buildQuiz(p: Project, rounds: QuizRound[], o: QuizOptions): { pr
           label.name = 'Reveal note';
           put(T.note, label);
         }
+      }
+      // Detail detective: circle each wrong picture's mistake (on top, not faded).
+      const mark = wrong ? r.marks?.[i] : null;
+      if (mark && spot < 4) {
+        const mw = m.width ?? 1, mh = m.height ?? 1, box = L.tile * 0.8;
+        const dw = (box * mw) / Math.max(mw, mh), dh = (box * mh) / Math.max(mw, mh);
+        const at = thinkEnd + 0.3 + spot * 0.15;
+        const ring = createShapeClip({ ...defaultShape('ellipse'), width: Math.max(L.tile * 0.14, mark.w * dw + 18), height: Math.max(L.tile * 0.14, mark.h * dh + 18), stroke: '#ff2d55', strokeWidth: 9, glow: 10, glowColor: '#ffffff' }, at, s + len - at);
+        ring.name = `Mistake ${'ABCD'[i]}`;
+        ring.transform = { ...ring.transform, x: x + ((mark.x + mark.w / 2 - 0.5) * dw) / W, y: y + ((mark.y + mark.h / 2 - 0.5) * dh) / H };
+        ring.motion = motion({ in: 'pop', loop: 'pulse', speed: 0.7, duration: 0.3 });
+        put(T.mark + spot, ring);
+        spot++;
       }
     });
     if (o.countdown !== 'none') {

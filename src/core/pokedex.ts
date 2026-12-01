@@ -25,3 +25,35 @@ export function parseDex(s: string): number | null {
 export function artworkName(id: number, shiny = false): string {
   return `Pokédex #${String(id).padStart(3, '0')}${shiny ? ' shiny' : ''}.png`;
 }
+
+/** National Pokédex numbers for each generation. */
+export const GENERATIONS = [
+  { gen: 1, region: 'Kanto', from: 1, to: 151 },
+  { gen: 2, region: 'Johto', from: 152, to: 251 },
+  { gen: 3, region: 'Hoenn', from: 252, to: 386 },
+  { gen: 4, region: 'Sinnoh', from: 387, to: 493 },
+  { gen: 5, region: 'Unova', from: 494, to: 649 },
+  { gen: 6, region: 'Kalos', from: 650, to: 721 },
+  { gen: 7, region: 'Alola', from: 722, to: 809 },
+  { gen: 8, region: 'Galar & Hisui', from: 810, to: 905 },
+  { gen: 9, region: 'Paldea', from: 906, to: 1025 },
+] as const;
+
+/** Every Pokédex number in a generation (0 = all generations). */
+export function dexRange(gen: number): number[] {
+  const gens = gen ? GENERATIONS.filter((g) => g.gen === gen) : GENERATIONS;
+  return gens.flatMap((g) => Array.from({ length: g.to - g.from + 1 }, (_, i) => g.from + i));
+}
+
+/**
+ * Pick `count` different Pokédex numbers from a generation, leaving out ones
+ * already used. Random order, or in Pokédex order (the next unused ones).
+ * Returns fewer if the generation runs out.
+ */
+export function pickDex(gen: number, count: number, used: Iterable<number> = [], order: 'random' | 'dex' = 'random', rand: () => number = Math.random): number[] {
+  const skip = new Set(used);
+  const left = dexRange(gen).filter((n) => !skip.has(n));
+  if (order === 'dex') return left.slice(0, count);
+  for (let i = left.length - 1; i > 0; i--) { const j = Math.floor(rand() * (i + 1)); [left[i], left[j]] = [left[j], left[i]]; }
+  return left.slice(0, count);
+}

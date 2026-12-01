@@ -2,11 +2,12 @@ import { describe, expect, it } from 'vitest';
 import { createShapeClip, createTextClip, defaultShape } from '../../src/core/defaults';
 import { motionState } from '../../src/core/motion';
 import { parseProject, serializeProject } from '../../src/core/projectIO';
-import { answerScale, answerSlots, buildQuiz, capsWidth, introSubtitle, isGridKind, ODD_TITLE, revealNoteStyle, shinyLayout, SHINY_GREEN, fitAnswerScale, DEFAULT_QUIZ, introLength, pictureScale, quizLength, roundLength, zoomCrop } from '../../src/core/quiz';
+import { answerScale, answerSlots, buildQuiz, capsWidth, QUIZ_HINTS, QUIZ_TITLES, introSubtitle, isGridKind, ODD_TITLE, revealNoteStyle, shinyLayout, SHINY_GREEN, fitAnswerScale, DEFAULT_QUIZ, introLength, pictureScale, quizLength, roundLength, zoomCrop } from '../../src/core/quiz';
 import { valueAt } from '../../src/core/keyframes';
 import { maskValue } from '../../src/core/masks';
 import { SFX, wavBytes } from '../../src/core/sfx';
-import { artworkName, artworkUrl, parseDex } from '../../src/core/pokedex';
+import { artworkName, artworkUrl, dexRange, GENERATIONS, parseDex, pickDex } from '../../src/core/pokedex';
+import { makeDetailEdits } from '../../src/core/detailEdits';
 import { hueFamily, mainHue, pickFakeShifts, pickTweak, recolour } from '../../src/core/shinyFakes';
 import { tidyVoice, toMono } from '../../src/core/voiceTrim';
 import { alignBox, distribute, snapBox } from '../../src/core/snap';
@@ -340,6 +341,90 @@ describe('quiz maker', () => {
       const [a, b] = two.map((l) => capsWidth(l, 1));
       expect(Math.max(a, b) / Math.min(a, b)).toBeLessThan(1.6); // evenly split
     }
+  });
+  it('spot the fake shiny and detail detective: titles, question line, winner glow; mistakes circled on the wrong cards', () => {
+    expect(QUIZ_TITLES.fake).toBe('SPOT THE\nFAKE SHINY!');
+    expect(QUIZ_TITLES.detail).toBe('DETAIL\nDETECTIVE!');
+    const { p } = sampleProject();
+    const four = ['A1', 'B1', 'C1', 'D1'].map((id) => pic(id));
+    const empty = { ...p, tracks: p.tracks.map((t) => ({ ...t, clips: [] })), media: four };
+    const thinkEnd = 1 + DEFAULT_QUIZ.thinkSeconds;
+    // Spot the fake: the fake (at D) glows green; no sparkles; the question line says what to look for.
+    const fake = buildQuiz(empty, [{ picture: four[0], answers: [], correct: 3, variants: four }], { ...DEFAULT_QUIZ, kind: 'fake', title: QUIZ_TITLES.fake, intro: false, sounds: {} });
+    const fc = fake.project.tracks.flatMap((t) => t.clips);
+    expect(fc.find((c) => c.name === 'Fake glow')).toBeTruthy();
+    expect(fc.some((c) => c.shape?.type === 'sparkles')).toBe(false);
+    expect(fc.find((c) => c.text?.content === `Round 1 · ${QUIZ_HINTS.fake}`)).toBeTruthy();
+    expect(fc.find((c) => c.text?.background === SHINY_GREEN)!.text!.content).toBe('D');
+    // Detail detective: the real one (B) glows; A, C, D each get a red ring round their mistake, on top of the card.
+    const marks = [{ x: 0.1, y: 0.2, w: 0.2, h: 0.1 }, null, { x: 0.6, y: 0.6, w: 0.1, h: 0.1 }, { x: 0.45, y: 0.05, w: 0.1, h: 0.15 }];
+    const det = buildQuiz(empty, [{ picture: four[0], answers: [], correct: 1, variants: four, marks }], { ...DEFAULT_QUIZ, kind: 'detail', title: QUIZ_TITLES.detail, intro: false, sounds: {} });
+    const dc = det.project.tracks.flatMap((t) => t.clips);
+    expect(dc.find((c) => c.name === 'Real one glow')).toBeTruthy();
+    expect(dc.find((c) => c.text?.content === `Round 1 · ${QUIZ_HINTS.detail}`)).toBeTruthy();
+    const rings = dc.filter((c) => c.name.startsWith('Mistake'));
+    expect(rings.map((c) => c.name).sort()).toEqual(['Mistake A', 'Mistake C', 'Mistake D']);
+    const L = shinyLayout(empty.settings.width, empty.settings.height);
+    const box = L.tile * 0.8, W = empty.settings.width, H = empty.settings.height;
+    const a = rings.find((c) => c.name === 'Mistake A')!;
+    expect(a.shape!.type).toBe('ellipse');
+    expect(a.start).toBeGreaterThan(thinkEnd);
+    expect(a.transform.x).toBeCloseTo(L.tiles[0].x + ((0.1 + 0.1 - 0.5) * box) / W);
+    expect(a.transform.y).toBeCloseTo(L.tiles[0].y + ((0.2 + 0.05 - 0.5) * box) / H);
+    expect(a.keyframes.opacity).toBeUndefined(); // the ring isn't faded with its card
+    const ringTrack = det.project.tracks.findIndex((t) => t.clips.includes(a)), cardTrack = det.project.tracks.findIndex((t) => t.clips.some((c) => c.name === 'Card A'));
+    expect(ringTrack).toBeLessThan(cardTrack); // drawn on top
+    // Wrong cards fade less (to 60%), so the mistakes still show under the rings.
+    const cardA = dc.find((c) => c.name === 'Card A')!;
+    expect(cardA.keyframes.opacity!.at(-1)!.v).toBe(0.6);
+    for (const t of det.project.tracks) { const cs = [...t.clips].sort((x, y) => x.start - y.start); for (let i = 1; i < cs.length; i++) expect(cs[i].start).toBeGreaterThanOrEqual(cs[i - 1].start + cs[i - 1].duration - 1e-6); }
+  });
+  it('detail detective edits: three copies, one small mistake each, in the place it says', () => {
+    // A yellow round body with a dark outline, two red cheeks and a blue gem.
+    const N = 200, data = new Uint8ClampedArray(N * N * 4);
+    const put = (x: number, y: number, c: number[]) => { const i = (y * N + x) * 4; data[i] = c[0]; data[i + 1] = c[1]; data[i + 2] = c[2]; data[i + 3] = 255; };
+    for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+      const d = Math.hypot(x - 100, y - 100);
+      if (d < 80) put(x, y, d > 76 ? [20, 20, 20] : [250, 215, 60]);
+      if (Math.hypot(x - 60, y - 110) < 12 || Math.hypot(x - 140, y - 110) < 12) put(x, y, [230, 50, 50]);
+      if (Math.hypot(x - 100, y - 55) < 9) put(x, y, [40, 90, 230]);
+    }
+    let seed = 3;
+    const rand = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+    const { images, edits } = makeDetailEdits({ data, width: N, height: N }, 3, rand);
+    expect(images).toHaveLength(3);
+    expect(edits).toHaveLength(3);
+    const spots = new Set<string>();
+    images.forEach((im, k) => {
+      let changed = 0, outside = 0;
+      const b = edits[k].box;
+      for (let i = 0; i < N * N; i++) {
+        if (im.data[i * 4] === data[i * 4] && im.data[i * 4 + 1] === data[i * 4 + 1] && im.data[i * 4 + 2] === data[i * 4 + 2]) continue;
+        changed++;
+        const x = (i % N) / N, y = Math.floor(i / N) / N;
+        if (x < b.x || x > b.x + b.w || y < b.y || y > b.y + b.h) outside++;
+      }
+      expect(changed, `edit ${k}`).toBeGreaterThan(150); // big enough to spot
+      expect(changed, `edit ${k}`).toBeLessThan(N * N * 0.1); // but a detail, not the whole picture
+      expect(outside, `edit ${k}`).toBe(0); // the circle goes round all of it
+      spots.add(`${Math.round(b.x * 10)},${Math.round(b.y * 10)}`);
+      expect(['Wrong colour', 'Missing detail']).toContain(edits[k].label);
+    });
+    expect(spots.size).toBe(3); // three different places
+    // The outline is never touched.
+    for (const im of images) for (let i = 0; i < N * N; i++) if (data[i * 4] === 20 && data[i * 4 + 3] === 255) expect(im.data[i * 4]).toBe(20);
+  });
+  it('generations: every number once, picks skip ones already used', () => {
+    expect(dexRange(1)).toHaveLength(151);
+    expect(dexRange(9).at(-1)).toBe(1025);
+    expect(dexRange(0)).toHaveLength(1025);
+    for (let g = 1; g < GENERATIONS.length; g++) expect(GENERATIONS[g].from).toBe(GENERATIONS[g - 1].to + 1);
+    expect(pickDex(2, 3, [], 'dex')).toEqual([152, 153, 154]);
+    expect(pickDex(2, 3, [152, 153], 'dex')).toEqual([154, 155, 156]);
+    const r = pickDex(3, 20, [252, 253]);
+    expect(new Set(r).size).toBe(20);
+    expect(r.every((n) => n >= 254 && n <= 386)).toBe(true);
+    expect(pickDex(1, 5, dexRange(1))).toEqual([]); // all used
   });
   it('Pokédex numbers and artwork addresses', () => {
     expect(parseDex('25')).toBe(25);

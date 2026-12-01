@@ -1,6 +1,6 @@
 /** Quiz maker dialog: questions in → finished quiz rounds on the timeline. */
 import { useEffect, useRef, useState } from 'react';
-import { buildQuiz, DEFAULT_QUIZ, isGridKind, ODD_TITLE, quizLength, SHINY_TITLE, type HideMode, type QuizKind, type QuizOptions, type QuizRound } from '../core/quiz';
+import { buildQuiz, DEFAULT_QUIZ, isGridKind, QUIZ_TITLES, quizLength, type HideMode, type QuizKind, type QuizOptions, type QuizRound } from '../core/quiz';
 import { SFX, sfxFile } from '../core/sfx';
 import { formatShort } from '../core/time';
 import type { MediaItem } from '../core/types';
@@ -8,7 +8,7 @@ import { Dialog, PropRow, Seg } from './components/Controls';
 import { Icon } from './components/Icon';
 import { QuizPreview } from './QuizPreview';
 import { suggestFocus } from './quizFocus';
-import { blankOdd, blankShiny, gridCorrect, shinyReady, ShinyRounds, type ShinyDraft } from './ShinyRounds';
+import { blankShiny, gridCorrect, gridMarks, rememberUsed, shinyReady, ShinyRounds, type GridKind, type ShinyDraft } from './ShinyRounds';
 import { VoiceRecorder } from './VoiceRecorder';
 import { ZoomEditor } from './ZoomEditor';
 import { useApp, useTime } from './store';
@@ -60,13 +60,12 @@ const playSfx = (id: string) => { const d = SFX.find((x) => x.id === id); if (d)
 export function QuizMaker({ onClose }: { onClose: () => void }) {
   const { importFiles, apply, toast } = useApp();
   const [opts, setOpts] = useState({ ...DEFAULT_QUIZ, kind: 'guess' as QuizKind, sounds: true });
-  const [shinyRounds, setShinyRounds] = useState<ShinyDraft[]>(() => [blankShiny()]);
-  const [oddRounds, setOddRounds] = useState<ShinyDraft[]>(() => [blankOdd()]);
-  // Spot the shiny and odd one out are both four-picture quizzes; each keeps its own rounds.
+  // The four-picture quizzes (spot the shiny, odd one out, spot the fake, detail detective) each keep their own rounds.
+  const [allGrid, setAllGrid] = useState<Record<GridKind, ShinyDraft[]>>(() => ({ shiny: [blankShiny()], odd: [blankShiny()], fake: [blankShiny()], detail: [blankShiny()] }));
   const isShiny = isGridKind(opts.kind);
-  const gridKind = opts.kind === 'odd' ? 'odd' : 'shiny';
-  const gridRounds = gridKind === 'odd' ? oddRounds : shinyRounds;
-  const setGridRounds = gridKind === 'odd' ? setOddRounds : setShinyRounds;
+  const gridKind: GridKind = isShiny ? opts.kind as GridKind : 'shiny';
+  const gridRounds = allGrid[gridKind];
+  const setGridRounds = (fn: (rs: ShinyDraft[]) => ShinyDraft[]) => setAllGrid((a) => ({ ...a, [gridKind]: fn(a[gridKind]) }));
   const [rounds, setRounds] = useState<Draft[]>([blank()]);
   const [busy, setBusy] = useState(false);
   const [active, setActive] = useState<number | null>(null); // round shown in the preview
@@ -96,14 +95,20 @@ export function QuizMaker({ onClose }: { onClose: () => void }) {
   const shinyShownIndex = Math.max(0, gridRounds.findIndex((r) => r.id === active));
   const shinyShown = gridRounds[shinyShownIndex] ?? gridRounds[0];
   // Switching quiz type swaps the title too, unless you've typed your own.
-  const TITLES: Record<QuizKind, string> = { guess: DEFAULT_QUIZ.title, shiny: SHINY_TITLE, odd: ODD_TITLE };
+  const TITLES: Record<QuizKind, string> = { ...QUIZ_TITLES, guess: DEFAULT_QUIZ.title };
   // The four-picture quizzes open straight on the grid (no intro) — tick "Start with an intro" to add one back.
   const setKind = (kind: QuizKind) => set({ kind, title: Object.values(TITLES).includes(opts.title) ? TITLES[kind] : opts.title, intro: !isGridKind(kind) });
 
   const make = async () => {
     if (!readyCount) {
-      toast(gridKind === 'odd' && isShiny ? 'Each round needs four pictures: the odd one out and three that match.'
-        : isShiny ? 'Each round needs the normal picture and the real shiny.' : 'Each round needs a picture and at least two answers.');
+      const need: Record<QuizKind, string> = {
+        guess: 'Each round needs a picture and at least two answers.',
+        shiny: 'Each round needs the normal picture and the real shiny.',
+        odd: 'Each round needs four pictures: the odd one out and three that match.',
+        fake: 'Each round needs four pictures: three real shinies and the fake.',
+        detail: 'Each round needs the real picture (the three with mistakes are made from it).',
+      };
+      toast(need[opts.kind]);
       return;
     }
     setBusy(true);
@@ -122,7 +127,7 @@ export function QuizMaker({ onClose }: { onClose: () => void }) {
       const byId = (id?: string) => media.find((m) => m.id === id) as MediaItem | undefined;
       const qr: QuizRound[] = isShiny ? shinyOk.map((r, i) => {
         const variants = shinyIds[i].map((id) => byId(id)).filter(Boolean) as MediaItem[];
-        return { picture: variants[0], answers: [], correct: gridCorrect(gridKind, r), variants, note: gridKind === 'odd' ? r.note.trim() || undefined : undefined };
+        return { picture: variants[0], answers: [], correct: gridCorrect(gridKind, r), variants, note: r.note.trim() || undefined, marks: gridKind === 'detail' ? gridMarks(r) : undefined };
       }).filter((r) => r.variants!.length === 4) : ready.map((r, i) => {
         const answers = r.answers.map((a) => a.trim()).filter(Boolean);
         const correctText = r.answers[r.correct]?.trim();
@@ -131,6 +136,8 @@ export function QuizMaker({ onClose }: { onClose: () => void }) {
       const o: QuizOptions = { ...opts, sounds: { tick: byId(sfxIds[0]), tock: byId(sfxIds[1]), ding: opts.kind === 'shiny' ? undefined : byId(sfxIds[2]), sparkle: opts.kind === 'shiny' ? byId(sfxIds[2]) : undefined, whoosh: byId(sfxIds[3]), boom: introId === 'boom' ? byId(sfxIds[4]) : undefined, sting: introId === 'sting' ? byId(sfxIds[4]) : undefined, introVoice: byId(voiceId) } };
       let start = 0;
       apply(`Quiz: ${qr.length} round${qr.length === 1 ? '' : 's'}`, (p) => { const r = buildQuiz(p, qr, o); start = r.start; return r.project; });
+      // Remember which Pokémon went in, so "skip ones I've used" leaves them out next time.
+      if (isShiny) rememberUsed(gridKind, shinyOk.flatMap((r) => r.fetched));
       useTime.getState().setTime(start);
       useApp.getState().player?.seek(start);
       toast(`Made ${qr.length} quiz round${qr.length === 1 ? '' : 's'}${opts.intro ? ' with an intro' : ''} (${formatShort(quizLength(opts, qr.length))}). Every part is editable on the timeline.`, 'success');
@@ -150,11 +157,14 @@ export function QuizMaker({ onClose }: { onClose: () => void }) {
       <div className="quiz-grid">
         <div className="quiz-preview-col">
           {settings && <QuizPreview settings={settings} opts={look} round={shown} roundNumber={opts.firstRound + (isShiny ? shinyShownIndex : shownIndex)}
-            shiny={isShiny ? { urls: shinyShown.order.map((src) => shinyShown.urls[src]), correct: gridCorrect(gridKind, shinyShown), note: gridKind === 'odd' ? shinyShown.note : undefined } : undefined} />}
+            shiny={isShiny ? { urls: shinyShown.order.map((src) => shinyShown.urls[src]), correct: gridCorrect(gridKind, shinyShown), note: shinyShown.note, marks: gridKind === 'detail' ? gridMarks(shinyShown) : undefined } : undefined} />}
         </div>
         <div className="quiz-opts">
           <div className="field"><span>Quiz type</span>
-            <Seg label="Quiz type" value={opts.kind} onChange={(v: QuizKind) => setKind(v)} options={[{ value: 'guess', label: 'Who’s that?' }, { value: 'shiny', label: 'Spot the real shiny' }, { value: 'odd', label: 'Odd one out' }]} />
+            <Seg label="Quiz type" className="quiz-kinds" value={opts.kind} onChange={(v: QuizKind) => setKind(v)} options={[
+              { value: 'guess', label: 'Who’s that?' }, { value: 'shiny', label: 'Spot the real shiny' }, { value: 'fake', label: 'Spot the fake shiny' },
+              { value: 'odd', label: 'Odd one out' }, { value: 'detail', label: 'Detail detective' },
+            ]} />
           </div>
           <label className="field"><span>Title (shown every round)</span>
             <textarea className="input" rows={2} value={opts.title} onChange={(e) => set({ title: e.target.value })} aria-label="Quiz title" />

@@ -3,8 +3,8 @@ import path from 'node:path';
 
 const f = (n: string) => path.resolve('tests/fixtures', n);
 
-async function openQuizMaker(page: Page, isMobile: boolean) {
-  await page.getByRole('button', { name: /^TikTok/ }).click();
+async function openQuizMaker(page: Page, isMobile: boolean, fromHome = true) {
+  if (fromHome) await page.getByRole('button', { name: /^TikTok/ }).click();
   if (isMobile) {
     await page.locator('.mobile-tabs').getByRole('button', { name: 'Templates' }).tap().catch(async () => {
       await page.locator('.mobile-tabs').getByRole('button', { name: /More|Tools/ }).first().tap();
@@ -208,7 +208,7 @@ test('spot the real shiny: two pictures in, decoys made, four-card quiz out', as
   // 🎲 gives the decoys new colours (the normal and real shiny stay).
   const decoys = () => page.locator('.shiny-slot img').evaluateAll((els) => els.map((e) => (e as HTMLImageElement).src));
   const before = await decoys();
-  await page.getByRole('button', { name: 'New decoy colours for round 1' }).click();
+  await page.getByRole('button', { name: 'New colours for round 1' }).click();
   await expect.poll(async () => { const now = await decoys(); return now[0] === before[0] && now[1] === before[1] && now[2] !== before[2] && now[3] !== before[3]; }, { timeout: 15_000 }).toBe(true);
   await page.locator('.shiny-round').scrollIntoViewIfNeeded();
   await page.screenshot({ path: `test-results/shiny-maker-${tag}.png` });
@@ -248,7 +248,10 @@ async function fakeDex(page: Page, missing: number[] = []) {
     const url = route.request().url();
     asked.push(url);
     const m = url.match(/official-artwork\/((?:shiny\/)?\d+)\.png$/);
-    const file = m && !missing.includes(Number(m[1].replace('shiny/', ''))) ? pics[m[1]] : undefined;
+    const n = m ? Number(m[1].replace('shiny/', '')) : 0;
+    // Any other number up to 1025: one of the test pictures (shiny ones in the shiny colours).
+    const any = n >= 1 && n <= 1025 ? (m![1].startsWith('shiny/') ? 'creature-shiny.png' : ['creature.png', 'creature-blue.png', 'creature-pink.png'][n % 3]) : undefined;
+    const file = m && !missing.includes(n) ? pics[m[1]] ?? any : undefined;
     if (!file) return route.fulfill({ status: 404, body: '404: Not Found', headers: { 'access-control-allow-origin': '*' } });
     return route.fulfill({ status: 200, path: f(file), headers: { 'content-type': 'image/png', 'access-control-allow-origin': '*' } });
   });
@@ -349,7 +352,111 @@ test('spot the shiny: one Pokédex number fetches the normal and the shiny, then
   await expect(page.locator('.shiny-slot img')).toHaveCount(4, { timeout: 20_000 });
   expect(asked.filter((u) => /\/25\.png$/.test(u)).map((u) => u.replace(/.*official-artwork\//, '')).sort()).toEqual(['25.png', 'shiny/25.png']);
   await expect(page.locator('.shiny-answer')).toContainText(/Real shiny is [ABCD]/);
-  await expect(page.getByRole('button', { name: 'New decoy colours for round 1' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'New colours for round 1' })).toBeVisible();
   await page.locator('.shiny-round').scrollIntoViewIfNeeded();
   await page.screenshot({ path: `test-results/shiny-dex-${isMobile ? 'phone' : 'desktop'}.png` });
+});
+
+const quizInfo = (page: Page) => page.evaluate(() => {
+  const p = (window as any).__fw.app.getState().project;
+  const clips = p.tracks.flatMap((t: any) => t.clips);
+  return {
+    images: clips.filter((c: any) => c.kind === 'image' && !String(c.name).startsWith('Cover')).length,
+    names: clips.map((c: any) => c.name as string),
+    texts: clips.map((c: any) => c.text?.content).filter(Boolean) as string[],
+    green: clips.find((c: any) => c.text?.background === '#00E676')?.text?.content as string | undefined,
+  };
+});
+
+test('spot the fake shiny: three real shinies and a made-up recolour, by Pokédex number', async ({ page, isMobile }) => {
+  test.setTimeout(150_000);
+  const tag = isMobile ? 'phone' : 'desktop';
+  const asked = await fakeDex(page);
+  await page.goto('/');
+  await openQuizMaker(page, isMobile);
+  await page.getByRole('radio', { name: 'Spot the fake shiny' }).click();
+  await expect(page.getByLabel('Quiz title')).toHaveValue('SPOT THE\nFAKE SHINY!');
+  await expect(page.getByLabel('Start with an intro')).not.toBeChecked();
+  await expect(page.locator('.shiny-name')).toHaveText(['Fake', 'Shiny 1', 'Shiny 2', 'Shiny 3']);
+  await page.getByLabel('Round 1 Fake Pokédex number').fill('1');
+  await page.getByLabel('Round 1 Shiny 1 Pokédex number').fill('2');
+  await page.getByLabel('Round 1 Shiny 2 Pokédex number').fill('3');
+  await page.getByLabel('Round 1 Shiny 3 Pokédex number').fill('4');
+  await page.getByRole('button', { name: 'Fetch round 1 from the Pokédex' }).click();
+  await expect(page.locator('.shiny-slot img')).toHaveCount(4, { timeout: 20_000 });
+  // The three real ones in their shiny colours; the fake's Pokémon fetched in both, to make a recolour that isn't its real shiny.
+  expect(asked.map((u) => u.replace(/.*official-artwork\//, '')).sort()).toEqual(['1.png', 'shiny/1.png', 'shiny/2.png', 'shiny/3.png', 'shiny/4.png']);
+  await expect(page.locator('.shiny-answer')).toContainText(/Fake is [ABCD]/);
+  await expect(page.getByRole('button', { name: 'New fake for round 1' })).toBeVisible();
+  await page.locator('.shiny-round').scrollIntoViewIfNeeded();
+  await page.screenshot({ path: `test-results/fake-maker-${tag}.png` });
+  await page.getByRole('button', { name: /Add 1 round/ }).click();
+  await expect(page.locator('.toast', { hasText: /Made 1 quiz round/ })).toBeVisible({ timeout: 60_000 });
+  const info = await quizInfo(page);
+  expect(info.images).toBe(4);
+  expect(info.names).toContain('Fake glow');
+  expect(info.texts).toContain('Round 1 · One of these is a fan recolour');
+});
+
+test('detail detective: one Pokédex number, three copies with a mistake each, circled at the reveal', async ({ page, isMobile }) => {
+  test.setTimeout(150_000);
+  const tag = isMobile ? 'phone' : 'desktop';
+  await fakeDex(page);
+  await page.goto('/');
+  await openQuizMaker(page, isMobile);
+  await page.getByRole('radio', { name: 'Detail detective' }).click();
+  await expect(page.getByLabel('Quiz title')).toHaveValue('DETAIL\nDETECTIVE!');
+  await expect(page.locator('.shiny-name')).toHaveText(['Real', 'Edit 1', 'Edit 2', 'Edit 3']);
+  await page.getByLabel('Round 1 Pokédex number').fill('25');
+  await page.getByRole('button', { name: 'Fetch round 1 from the Pokédex' }).click();
+  await expect(page.locator('.shiny-slot img')).toHaveCount(4, { timeout: 30_000 });
+  await expect(page.locator('.shiny-answer')).toContainText(/Real one is [ABCD]/);
+  // The three edits differ from the real one and from each other.
+  const srcs = await page.locator('.shiny-slot img').evaluateAll((els) => els.map((e) => (e as HTMLImageElement).src));
+  expect(new Set(srcs).size).toBe(4);
+  await page.getByLabel('Round 1 reveal note').fill('The real one');
+  await page.locator('.shiny-round').scrollIntoViewIfNeeded();
+  await page.screenshot({ path: `test-results/detail-maker-${tag}.png` });
+  await page.getByRole('button', { name: /Add 1 round/ }).click();
+  await expect(page.locator('.toast', { hasText: /Made 1 quiz round/ })).toBeVisible({ timeout: 60_000 });
+  const info = await quizInfo(page);
+  expect(info.names.filter((n) => n.startsWith('Mistake'))).toHaveLength(3);
+  expect(info.names).toContain('Real one glow');
+  const canvas = page.locator('.preview canvas, canvas.preview-canvas, .stage canvas').first();
+  for (const [t, name] of [[0, 'question'], [7, 'reveal']] as const) {
+    await page.evaluate((time) => { (window as any).__fw.time.getState().setTime(time); (window as any).__fw.app.getState().player?.seek(time); }, t);
+    await page.waitForTimeout(1200);
+    await page.locator('.toast').evaluateAll((els) => els.forEach((e) => ((e as HTMLElement).style.display = 'none')));
+    await canvas.screenshot({ path: `test-results/detail-${name}-${tag}.png` });
+  }
+});
+
+test('fill a video of shiny rounds from a generation, then carry on without repeats', async ({ page, isMobile }) => {
+  test.setTimeout(180_000);
+  const asked = await fakeDex(page);
+  await page.goto('/');
+  await openQuizMaker(page, isMobile);
+  await page.getByRole('radio', { name: 'Spot the real shiny' }).click();
+  await page.getByLabel('Generation', { exact: true }).selectOption('2');
+  await page.getByLabel('How many rounds', { exact: true }).selectOption('3');
+  await page.getByLabel('Order', { exact: true }).selectOption('dex');
+  await page.getByRole('button', { name: 'Fill 3 rounds' }).click();
+  await expect(page.locator('.shiny-round')).toHaveCount(3);
+  await expect(page.locator('.shiny-slot img')).toHaveCount(12, { timeout: 60_000 });
+  expect(asked.map((u) => u.replace(/.*official-artwork\//, '')).sort()).toEqual(['152.png', '153.png', '154.png', 'shiny/152.png', 'shiny/153.png', 'shiny/154.png']);
+  await expect(page.getByLabel('Round 3 Pokédex number')).toHaveValue('154');
+  await page.screenshot({ path: `test-results/genfill-${isMobile ? 'phone' : 'desktop'}.png` });
+  await page.getByRole('button', { name: /Add 3 rounds/ }).click();
+  await expect(page.locator('.toast', { hasText: /Made 3 quiz rounds/ })).toBeVisible({ timeout: 90_000 });
+  // Next video: the used ones are skipped.
+  await openQuizMaker(page, isMobile, false);
+  await page.getByRole('radio', { name: 'Spot the real shiny' }).click();
+  await expect(page.locator('.gen-fill')).toContainText('3 used');
+  await page.getByLabel('Generation', { exact: true }).selectOption('2');
+  await page.getByLabel('How many rounds', { exact: true }).selectOption('2');
+  await page.getByLabel('Order', { exact: true }).selectOption('dex');
+  asked.length = 0;
+  await page.getByRole('button', { name: 'Fill 2 rounds' }).click();
+  await expect(page.locator('.shiny-slot img')).toHaveCount(8, { timeout: 60_000 });
+  expect(asked.map((u) => u.replace(/.*official-artwork\//, '')).filter((u) => !u.startsWith('shiny')).sort()).toEqual(['155.png', '156.png']);
 });
