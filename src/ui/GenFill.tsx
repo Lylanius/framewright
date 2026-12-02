@@ -42,7 +42,7 @@ export interface FillChoice {
 const PER: Record<QuizKind, number> = { guess: 1, shiny: 1, detail: 1, fake: 4, odd: 4 };
 const HINT: Partial<Record<QuizKind, string>> = {
   guess: 'Each round: the official picture, its name as the answer, and three other names from the same generation.',
-  odd: 'Each round is a real trivia question from PokéAPI — a type, a generation, or legendary — with the reveal note filled in.',
+  odd: 'Each round has one clear answer: three that share an exact typing (or evolve the same way), and one that doesn’t. The reveal note says the rule.',
   fake: 'Each round: three real shinies and one made-up recolour, with “FAKE RECOLOR” as the reveal note.',
   detail: 'Each round: the real picture and three copies with one small mistake each.',
 };

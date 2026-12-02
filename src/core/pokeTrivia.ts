@@ -1,18 +1,29 @@
 /**
- * Real Pokémon facts turned into quiz rounds.
+ * Real Pokémon facts turned into "Odd one out" quiz rounds.
  *
- * Odd one out: each round is a genuine trivia question — three Pokémon that
- * share something (a type, a generation, being ordinary) and one that doesn't.
- * Types come from PokéAPI's type lists (fetched on the device); generation
- * comes from the Pokédex number; legendary / mythical comes from PokéAPI's
- * species data (the lists below, checked again live for the round's odd one).
+ * Every round has exactly ONE answer that can be argued for. Two rules make
+ * the rounds:
  *
- * Every candidate round is scored for fairness: if a *different* card also
- * stands out on an obvious fact (it's the only one from another generation,
- * the only pure type, the only one with some type…), viewers could argue for
- * it, so that round is passed over for a cleaner one.
+ * 1. Type lock — three Pokémon with the exact same typing (same primary AND
+ *    secondary type, in order: Blastoise, Golduck, Vaporeon are all pure
+ *    Water; Venusaur, Vileplume, Victreebel are Grass/Poison). The odd one has
+ *    a different typing. The reveal note says the shared typing:
+ *    "NOT PURE WATER" or "NOT GRASS/POISON".
  *
- * Pure functions (no network), so they're unit-tested.
+ * 2. Evolution method — three Pokémon that evolve the same way (Arcanine,
+ *    Ninetales, Flareon: all Fire Stone) and one that evolves by level-up
+ *    (Rapidash). The reveal note names the shared method: "NOT FIRE STONE EVO",
+ *    "NOT TRADE EVO".
+ *
+ * Both rules are checked against every other fact a viewer might use: the
+ * type of each Pokémon, whether it's single- or dual-typed, its generation,
+ * whether it's legendary or mythical, and how it evolves. If any other card
+ * would also stand out on one of those, the round is thrown out. And no round
+ * is ever made where all four Pokémon have a different first type.
+ *
+ * Types come from PokéAPI's type lists, evolution methods from PokéAPI's
+ * evolution chains (both fetched on the device). This file is pure logic,
+ * so it's unit-tested.
  */
 import { dexRange, GENERATIONS } from './pokedex';
 
@@ -30,17 +41,73 @@ export const genOf = (id: number): number => GENERATIONS.find((g) => id >= g.fro
 
 /** Each Pokémon's types in slot order, e.g. 6 → ['fire', 'flying']. */
 export type TypeTable = Map<number, string[]>;
+/**
+ * How each Pokémon evolves, by Pokédex number:
+ * 'base' (doesn't evolve from anything), 'level' (level-up, nothing else),
+ * 'item:<name>' (a stone or item, e.g. 'item:fire-stone'), 'trade' (plain trade),
+ * or 'other' (happiness, a move, a place, a time of day…).
+ */
+export type MethodTable = Map<number, string>;
 
-export type OddRule = 'not-type' | 'pure-type' | 'only-type' | 'generation' | 'legendary' | 'mythical';
+export type OddRule = 'type-lock' | 'evolution';
 export interface OddPlan {
   odd: number;
   matches: number[];
-  /** Short single-line reveal note, e.g. "NOT FLYING-TYPE". */
+  /** Short single-line reveal note, e.g. "NOT PURE WATER" or "NOT FIRE STONE EVO". */
   note: string;
   rule: OddRule;
 }
 
-export const typeNote = (prefix: string, t: string) => `${prefix} ${t.toUpperCase()}-TYPE`;
+/* ---------------- evolution methods (from PokéAPI's evolution chains) ---------------- */
+
+/** One step in a chain, as PokéAPI describes it (only the fields we use). */
+export interface EvoDetail {
+  trigger?: { name: string } | null;
+  item?: { name: string } | null;
+  min_level?: number | null;
+  /** Any other condition (gender, held item, time of day, a move, a place…). Empty values are null/false/''. */
+  [key: string]: unknown;
+}
+export interface ChainLink {
+  species: { url: string };
+  evolution_details: EvoDetail[];
+  evolves_to: ChainLink[];
+}
+export interface EvoChain { chain: ChainLink }
+
+/** Fields that, when they have a value, make a step more than a plain level-up / stone / trade. */
+const EXTRA_KEYS = [
+  'gender', 'held_item', 'known_move', 'known_move_type', 'location', 'min_happiness', 'min_beauty', 'min_affection',
+  'needs_overworld_rain', 'party_species', 'party_type', 'relative_physical_stats', 'time_of_day', 'trade_species', 'turn_upside_down',
+];
+const isSet = (v: unknown) => v !== null && v !== undefined && v !== '' && v !== false && v !== 0;
+
+/** "https://pokeapi.co/api/v2/pokemon-species/6/" → 6 */
+export const idFromUrl = (url: string): number => Number(/\/(\d+)\/?$/.exec(url)?.[1] ?? 0);
+
+/** How one evolution step works, in the terms above. */
+export function methodOf(d?: EvoDetail | null): string {
+  if (!d) return 'other';
+  if (EXTRA_KEYS.some((k) => isSet(d[k]))) return 'other';
+  const t = d.trigger?.name;
+  if (t === 'use-item' && d.item?.name) return `item:${d.item.name}`;
+  if (t === 'trade') return 'trade';
+  if (t === 'level-up' && isSet(d.min_level)) return 'level';
+  return 'other';
+}
+
+/** Walk one evolution chain: roots are 'base', and each evolution gets its method. */
+export function methodsFromChain(chain: EvoChain, out: MethodTable = new Map()): MethodTable {
+  const walk = (link: ChainLink, root: boolean, detail?: EvoDetail) => {
+    const id = idFromUrl(link.species.url);
+    if (id && id <= 1025) out.set(id, root ? 'base' : methodOf(detail));
+    for (const next of link.evolves_to ?? []) walk(next, false, next.evolution_details?.[0]);
+  };
+  walk(chain.chain, true);
+  return out;
+}
+
+/* ---------------- helpers ---------------- */
 
 type Rand = () => number;
 const pick1 = <T>(a: readonly T[], rand: Rand): T => a[Math.floor(rand() * a.length)];
@@ -49,13 +116,21 @@ function sample<T>(a: readonly T[], n: number, rand: Rand): T[] {
   for (let i = c.length - 1; i > 0; i--) { const j = Math.floor(rand() * (i + 1)); [c[i], c[j]] = [c[j], c[i]]; }
   return c.slice(0, n);
 }
+const up = (s: string) => s.toUpperCase();
+const sameSet = (a: string[], b: string[]) => a.length === b.length && a.every((t) => b.includes(t));
+
+/** The method's label for a reveal note: "item:fire-stone" → "FIRE STONE", "trade" → "TRADE". */
+export function methodLabel(m: string): string {
+  return m === 'trade' ? 'TRADE' : up(m.slice(5).replace(/-/g, ' '));
+}
 
 /**
- * How many *other* cards also stand out on an obvious fact. 0 = only the odd
- * one can be argued for. Facts checked: having each type, being a pure (single)
- * type, generation, and being legendary/mythical.
+ * How many *other* cards also stand out on an obvious fact. 0 = the odd one
+ * is the only card that can be argued for. Facts checked: each type, being
+ * single- or dual-typed, generation, legendary / mythical, and (when the table
+ * is given) how the Pokémon evolves.
  */
-export function ambiguity(odd: number, matches: number[], types: TypeTable): number {
+export function ambiguity(odd: number, matches: number[], types: TypeTable, methods?: MethodTable): number {
   const cards = [odd, ...matches];
   const ts = cards.map((id) => types.get(id) ?? []);
   const others = new Set<number>();
@@ -67,171 +142,101 @@ export function ambiguity(odd: number, matches: number[], types: TypeTable): num
   for (const t of new Set(ts.flat())) flag(ts.map((x) => x.includes(t)));
   flag(ts.map((x) => x.length === 1));
   flag(cards.map(isSpecial));
-  // Generation: three from one generation and one from another.
-  const gens = cards.map(genOf);
-  for (const g of new Set(gens)) flag(gens.map((x) => x === g));
+  for (const g of new Set(cards.map(genOf))) flag(cards.map((id) => genOf(id) === g));
+  if (methods) for (const m of new Set(cards.map((id) => methods.get(id) ?? 'none'))) flag(cards.map((id) => (methods.get(id) ?? 'none') === m));
   return others.size;
 }
 
-/** Does the odd one look like it belongs (shares a type with one of the three)? */
-const blends = (odd: number, matches: number[], types: TypeTable) => {
-  const t = types.get(odd) ?? [];
-  return matches.some((m) => (types.get(m) ?? []).some((x) => t.includes(x)));
-};
+/** Never all four different first types (the rule from the brief). */
+const allFourDifferent = (cards: number[], types: TypeTable) => new Set(cards.map((id) => types.get(id)?.[0])).size === 4;
 
 interface Ctx {
-  /** Unused, not-yet-picked Pokémon in the chosen generation(s). */
+  /** Unused Pokémon in the chosen generation(s) (every generation when gen is 0). */
   scope: number[];
-  /** Unused, not-yet-picked Pokémon in every generation (for "from another generation"). */
-  everywhere: number[];
   gen: number;
   types: TypeTable;
+  methods: MethodTable;
   rand: Rand;
 }
+interface Draft { odd: number; matches: number[]; note: string; rule: OddRule }
 
-type Draft = Omit<OddPlan, 'note'> & { note: string };
-const has = (types: TypeTable, id: number, t: string) => (types.get(id) ?? []).includes(t);
-
-/** One random attempt at a round for a rule (scored and filtered by the caller). */
-function attempt(rule: OddRule, c: Ctx): Draft | null {
+/** Rule 1: three with the exact same typing, and an odd one with a different typing. */
+function typeLock(c: Ctx): Draft | null {
   const { types, rand } = c;
-  const ordinary = c.scope.filter((id) => !isSpecial(id) && types.has(id));
-  const typeCount = new Map<string, number>();
-  for (const id of ordinary) for (const t of types.get(id)!) typeCount.set(t, (typeCount.get(t) ?? 0) + 1);
-  switch (rule) {
-    case 'not-type': {
-      // Three share type T; the odd one doesn't — ideally it shares their other type (Water/Flying ×3 vs pure Water).
-      const ts = [...typeCount].filter(([, n]) => n >= 3).map(([t]) => t);
-      if (!ts.length) return null;
-      const T = pick1(ts, rand);
-      const withT = ordinary.filter((id) => has(types, id, T));
-      const g0 = pick1(withT, rand);
-      const U = types.get(g0)!.find((x) => x !== T);
-      const same = U ? withT.filter((id) => id !== g0 && has(types, id, U)) : [];
-      const group = same.length >= 2 && rand() < 0.8 ? [g0, ...sample(same, 2, rand)] : sample(withT, 3, rand);
-      if (group.length < 3) return null;
-      const lacks = ordinary.filter((id) => !has(types, id, T));
-      const near = lacks.filter((id) => group.some((g) => types.get(g)!.some((x) => x !== T && has(types, id, x))));
-      const pool = near.length && rand() < 0.85 ? near : lacks;
-      if (!pool.length) return null;
-      return { odd: pick1(pool, rand), matches: group, note: typeNote('NOT', T), rule };
-    }
-    case 'pure-type': {
-      // Three dual types that include T; the odd one is pure T.
-      const ts = [...typeCount.keys()].filter((t) => ordinary.some((id) => types.get(id)!.length === 1 && has(types, id, t)) &&
-        ordinary.filter((id) => types.get(id)!.length === 2 && has(types, id, t)).length >= 3);
-      if (!ts.length) return null;
-      const T = pick1(ts, rand);
-      const odd = pick1(ordinary.filter((id) => types.get(id)!.length === 1 && has(types, id, T)), rand);
-      const group = sample(ordinary.filter((id) => types.get(id)!.length === 2 && has(types, id, T)), 3, rand);
-      return { odd, matches: group, note: typeNote('PURE', T), rule };
-    }
-    case 'only-type': {
-      // The odd one is the only one with T (rarer types count for more): Dragonite (Dragon/Flying) among three Flying types.
-      const ts = [...typeCount].filter(([t, n]) => n >= 1 && ordinary.filter((id) => !has(types, id, t)).length >= 3);
-      if (!ts.length) return null;
-      const weights = ts.map(([, n]) => 1 / Math.sqrt(n));
-      let r = rand() * weights.reduce((a, b) => a + b, 0), k = 0;
-      for (; k < ts.length - 1; k++) { r -= weights[k]; if (r <= 0) break; }
-      const T = ts[k][0];
-      const odd = pick1(ordinary.filter((id) => has(types, id, T)), rand);
-      const U = types.get(odd)!.find((x) => x !== T);
-      const lacks = ordinary.filter((id) => !has(types, id, T));
-      const shareU = U ? lacks.filter((id) => has(types, id, U)) : [];
-      const group = shareU.length >= 3 && rand() < 0.85 ? sample(shareU, 3, rand) : sample(lacks, 3, rand);
-      if (group.length < 3) return null;
-      return { odd, matches: group, note: typeNote('ONLY', T), rule };
-    }
-    case 'generation': {
-      // Three from one generation, one from another (one that shares a type with them, if possible).
-      const byGen = new Map<number, number[]>();
-      for (const id of ordinary) byGen.set(genOf(id), [...(byGen.get(genOf(id)) ?? []), id]);
-      const gens = [...byGen].filter(([, ids]) => ids.length >= 3).map(([g]) => g);
-      if (!gens.length) return null;
-      const G = pick1(gens, rand);
-      // One generation chosen: the odd one comes from outside it (that's the trick). All generations: any other one.
-      const from = (c.gen ? c.everywhere : ordinary).filter((id) => !isSpecial(id) && types.has(id) && genOf(id) !== G);
-      if (!from.length) return null;
-      // Best: all four share a type (three Gen 1 Water types and a Gen 3 one), so only the generation gives it away.
-      const inG = byGen.get(G)!;
-      const shared = [...new Set(inG.flatMap((id) => types.get(id)!))].filter((t) => inG.filter((id) => has(types, id, t)).length >= 3 && from.some((id) => has(types, id, t)));
-      if (shared.length && rand() < 0.85) {
-        const T = pick1(shared, rand);
-        const group = sample(inG.filter((id) => has(types, id, T)), 3, rand);
-        const odd = pick1(from.filter((id) => has(types, id, T)), rand);
-        return { odd, matches: group, note: `GEN ${genOf(odd)} POKÉMON`, rule };
-      }
-      const group = sample(inG, 3, rand);
-      const near = from.filter((id) => blends(id, group, types));
-      const odd = pick1(near.length && rand() < 0.85 ? near : from, rand);
-      return { odd, matches: group, note: `GEN ${genOf(odd)} POKÉMON`, rule };
-    }
-    case 'legendary':
-    case 'mythical': {
-      // One legendary (or mythical) among three ordinary Pokémon — ones that share a type with it, from its generation.
-      const list = rule === 'legendary' ? LEGENDARY : MYTHICAL;
-      const specials = c.scope.filter((id) => list.has(id) && types.has(id));
-      if (!specials.length) return null;
-      const odd = pick1(specials, rand);
-      const sameGen = ordinary.filter((id) => genOf(id) === genOf(odd));
-      const base = sameGen.length >= 3 ? sameGen : ordinary;
-      const share = base.filter((id) => (types.get(id) ?? []).some((t) => has(types, odd, t)));
-      const group = share.length >= 3 && rand() < 0.85 ? sample(share, 3, rand) : sample(base, 3, rand);
-      if (group.length < 3) return null;
-      return { odd, matches: group, note: rule === 'legendary' ? 'LEGENDARY' : 'MYTHICAL', rule };
-    }
-  }
+  const ids = c.scope.filter((id) => types.has(id));
+  const byTyping = new Map<string, number[]>();
+  for (const id of ids) { const k = types.get(id)!.join('/'); byTyping.set(k, [...(byTyping.get(k) ?? []), id]); }
+  const groups = [...byTyping.values()].filter((g) => g.length >= 3);
+  if (!groups.length) return null;
+  const grp = pick1(groups, rand);
+  const T = types.get(grp[0])!;
+  // The odd one must differ in its types, not just in their order (so never "POISON/GRASS" against "GRASS/POISON").
+  const others = ids.filter((id) => !grp.includes(id) && !sameSet(types.get(id)!, T));
+  if (!others.length) return null;
+  const near = others.filter((id) => types.get(id)!.some((t) => T.includes(t)));
+  const odd = pick1(near.length && rand() < 0.85 ? near : others, rand);
+  return {
+    odd,
+    matches: sample(grp, 3, rand),
+    note: T.length === 1 ? `NOT PURE ${up(T[0])}` : `NOT ${T.map(up).join('/')}`,
+    rule: 'type-lock',
+  };
 }
 
-const RULE_WEIGHT: Record<OddRule, number> = { 'not-type': 3, 'only-type': 2, 'pure-type': 1.5, generation: 1.5, legendary: 1.5, mythical: 1 };
-
-/** The best of many tries for one rule, or null if this rule can't make a fair round here. */
-function bestFor(rule: OddRule, c: Ctx, maxAmbiguity: number, avoidNotes: Set<string>): OddPlan | null {
-  let best: OddPlan | null = null, bestScore = Infinity;
-  for (let k = 0; k < 80; k++) {
-    const d = attempt(rule, c);
-    if (!d || avoidNotes.has(d.note)) continue;
-    const amb = ambiguity(d.odd, d.matches, c.types);
-    if (amb > maxAmbiguity) continue;
-    const score = amb * 10 + (blends(d.odd, d.matches, c.types) ? 0 : 3) + c.rand();
-    if (score < bestScore) { best = d; bestScore = score; }
-    if (amb === 0 && score < 1) break;
+/** Rule 2: three that evolve the same way (a stone, an item or a trade), and one that evolves by level-up. */
+function evolution(c: Ctx): Draft | null {
+  const { methods, rand } = c;
+  const ids = c.scope.filter((id) => methods.has(id));
+  const byMethod = new Map<string, number[]>();
+  for (const id of ids) {
+    const m = methods.get(id)!;
+    if (m.startsWith('item:') || m === 'trade') byMethod.set(m, [...(byMethod.get(m) ?? []), id]);
   }
-  return best;
+  const groups = [...byMethod].filter(([, g]) => g.length >= 3);
+  if (!groups.length) return null;
+  const [m, grp] = pick1(groups, rand);
+  const levellers = ids.filter((id) => methods.get(id) === 'level' && !grp.includes(id));
+  if (!levellers.length) return null;
+  const near = levellers.filter((id) => (c.types.get(id) ?? []).some((t) => grp.some((g) => (c.types.get(g) ?? []).includes(t))));
+  const odd = pick1(near.length && rand() < 0.85 ? near : levellers, rand);
+  return { odd, matches: sample(grp, 3, rand), note: `NOT ${methodLabel(m)} EVO`, rule: 'evolution' };
+}
+
+const RULES: Record<OddRule, (c: Ctx) => Draft | null> = { 'type-lock': typeLock, evolution };
+
+/** Tries for one rule: the first round that passes every check. */
+function bestFor(rule: OddRule, c: Ctx, avoidNotes: Set<string>): OddPlan | null {
+  for (let k = 0; k < 120; k++) {
+    const d = RULES[rule](c);
+    if (!d || avoidNotes.has(d.note)) continue;
+    const cards = [d.odd, ...d.matches];
+    if (new Set(cards).size !== 4) continue;
+    if (allFourDifferent(cards, c.types)) continue;
+    if (ambiguity(d.odd, d.matches, c.types, c.methods) !== 0) continue;
+    return { ...d };
+  }
+  return null;
 }
 
 /**
  * Plan `count` odd-one-out rounds from a generation (0 = all), skipping
- * Pokédex numbers already used. Every round uses four different Pokémon and
- * no two rounds have the same note. Returns fewer if the generation runs out.
+ * Pokédex numbers already used. Every round uses four different Pokémon, has
+ * exactly one answer, and no two rounds share a reveal note. Returns fewer if
+ * the generation runs out of fair questions.
  */
-export function planOddRounds(count: number, opts: { gen: number; used?: Iterable<number>; types: TypeTable; rand?: Rand }): OddPlan[] {
+export function planOddRounds(count: number, opts: { gen: number; used?: Iterable<number>; types: TypeTable; methods?: MethodTable; rand?: Rand }): OddPlan[] {
   const rand = opts.rand ?? Math.random;
   const taken = new Set(opts.used ?? []);
+  const methods = opts.methods ?? new Map<number, string>();
   const plans: OddPlan[] = [];
   const notes = new Set<string>();
-  const rules = Object.keys(RULE_WEIGHT) as OddRule[];
+  const rules = Object.keys(RULES) as OddRule[];
   for (let i = 0; i < count; i++) {
-    const c: Ctx = {
-      scope: dexRange(opts.gen).filter((id) => !taken.has(id)),
-      everywhere: dexRange(0).filter((id) => !taken.has(id)),
-      gen: opts.gen, types: opts.types, rand,
-    };
-    // Rules in a weighted random order, so a video mixes question styles.
-    const order: OddRule[] = [];
-    const left = rules.slice();
-    while (left.length) {
-      const w = left.map((r) => RULE_WEIGHT[r]);
-      let r = rand() * w.reduce((a, b) => a + b, 0), k = 0;
-      for (; k < left.length - 1; k++) { r -= w[k]; if (r <= 0) break; }
-      order.push(left.splice(k, 1)[0]);
-    }
+    const c: Ctx = { scope: dexRange(opts.gen).filter((id) => !taken.has(id)), gen: opts.gen, types: opts.types, methods, rand };
+    // Both rules, in a random order, so a video mixes the two kinds of question.
+    const order = rules.slice().sort(() => rand() - 0.5);
     let plan: OddPlan | null = null;
-    // Cleanest first: no other card stands out at all; then allow one weak alternative.
-    for (const maxAmb of [0, 1]) {
-      for (const rule of order) { plan = bestFor(rule, c, maxAmb, notes); if (plan) break; }
-      if (plan) break;
-    }
+    for (const rule of order) { plan = bestFor(rule, c, notes); if (plan) break; }
     if (!plan) break;
     plans.push(plan);
     notes.add(plan.note);

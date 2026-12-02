@@ -1,6 +1,8 @@
 import { expect, test, type Page } from '@playwright/test';
 import fs from 'node:fs';
 import path from 'node:path';
+import { methodsFromChain, type MethodTable } from '../../src/core/pokeTrivia';
+import { chainFor } from '../helpers/pokeChains';
 
 // "Fill rounds from a generation" in every quiz style, with PokéAPI and the
 // artwork host stood in for by local copies of their real data (the fixture
@@ -47,6 +49,11 @@ async function fakePokeApi(page: Page) {
       // Real lists also hold alternate forms (10001+), which must be ignored.
       pokemon.push({ slot: 1, pokemon: { name: 'some-form', url: 'https://pokeapi.co/api/v2/pokemon/10100/' } });
       return json({ id: 1, name: t[1], pokemon });
+    }
+    const e = p.match(/^evolution-chain\/(\d+)\/?$/);
+    if (e) {
+      const chain = chainFor(Number(e[1]));
+      return chain ? json(chain) : route.fulfill({ status: 404, body: 'Not Found', headers: { 'access-control-allow-origin': '*' } });
     }
     const s = p.match(/^pokemon-species\/(\d+)\/?$/);
     if (s && FX.names[s[1]]) {
@@ -110,7 +117,7 @@ test('who’s that: filled from a generation — official picture, its real name
   for (const u of art) expect(ids).not.toContain(Number(u.match(/(\d+)\.png$/)![1]));
 });
 
-test('odd one out: filled rounds are real trivia (types, generation, legendary) with a one-line reveal note', async ({ page, isMobile }) => {
+test('odd one out: filled rounds have one clear answer (exact type lock or evolution method) with a one-line reveal note', async ({ page, isMobile }) => {
   test.setTimeout(180_000);
   await fakeArtwork(page);
   await fakePokeApi(page);
@@ -121,6 +128,9 @@ test('odd one out: filled rounds are real trivia (types, generation, legendary) 
   await fillFrom(page, '1', '6');
   await expect(page.locator('.shiny-round')).toHaveCount(6);
   await expect(page.locator('.shiny-slot img')).toHaveCount(24, { timeout: 90_000 });
+  // How each Pokémon evolves, worked out from the same chains the app downloads.
+  const evo: MethodTable = new Map();
+  for (const id of Object.keys(FX.types).map(Number)) { const c = chainFor(id); if (c) methodsFromChain(c, evo); }
   const notes: string[] = [];
   for (let i = 0; i < 6; i++) {
     const n = await Promise.all(['Odd', 'Match 1', 'Match 2', 'Match 3'].map((l) => page.getByLabel(`Round ${i + 1} ${l} Pokédex number`).inputValue().then(Number)));
@@ -129,13 +139,21 @@ test('odd one out: filled rounds are real trivia (types, generation, legendary) 
     notes.push(note);
     expect(new Set(n).size).toBe(4);
     let r: RegExpMatchArray | null;
-    // Whatever the question, it's true.
-    if ((r = note.match(/^NOT ([A-Z]+)-TYPE$/))) { const t = r[1].toLowerCase(); expect(types(odd)).not.toContain(t); for (const x of m) expect(types(x)).toContain(t); }
-    else if ((r = note.match(/^PURE ([A-Z]+)-TYPE$/))) { const t = r[1].toLowerCase(); expect(types(odd)).toEqual([t]); for (const x of m) { expect(types(x)).toContain(t); expect(types(x)).toHaveLength(2); } }
-    else if ((r = note.match(/^ONLY ([A-Z]+)-TYPE$/))) { const t = r[1].toLowerCase(); expect(types(odd)).toContain(t); for (const x of m) expect(types(x)).not.toContain(t); }
-    else if ((r = note.match(/^GEN (\d) POKÉMON$/))) { expect(genOf(odd)).toBe(Number(r[1])); for (const x of m) { expect(genOf(x)).not.toBe(Number(r[1])); expect(genOf(x)).toBe(genOf(m[0])); } }
-    else if (note === 'LEGENDARY' || note === 'MYTHICAL') { expect((note === 'LEGENDARY' ? FX.legendary : FX.mythical)).toContain(odd); for (const x of m) { expect(FX.legendary).not.toContain(x); expect(FX.mythical).not.toContain(x); } }
-    else throw new Error(`Unexpected note “${note}”`);
+    if ((r = note.match(/^NOT PURE ([A-Z]+)$/))) {
+      const x = r[1].toLowerCase();
+      for (const id of m) expect(types(id)).toEqual([x]);
+      expect(types(odd)).not.toEqual([x]);
+    } else if ((r = note.match(/^NOT ([A-Z]+)\/([A-Z]+)$/))) {
+      const want = `${r[1].toLowerCase()}/${r[2].toLowerCase()}`;
+      for (const id of m) expect(types(id).join('/')).toBe(want);
+      expect(types(odd).join('/')).not.toBe(want);
+    } else if ((r = note.match(/^NOT ([A-Z ]+) EVO$/))) {
+      const method = r[1] === 'TRADE' ? 'trade' : `item:${r[1].toLowerCase().replace(/ /g, '-')}`;
+      for (const id of m) expect(evo.get(id)).toBe(method);
+      expect(evo.get(odd)).toBe('level');
+    } else throw new Error(`Unexpected note “${note}”`);
+    // One answer: nothing else in the round can be argued for on its own.
+    expect(new Set(n.map((id) => types(id)[0])).size).toBeLessThan(4);
   }
   expect(new Set(notes).size).toBe(6); // a different question every round
   const letters = await page.locator('.shiny-answer b').allTextContents();

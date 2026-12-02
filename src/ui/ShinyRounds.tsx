@@ -20,7 +20,7 @@ import type { MarkBox } from '../core/quiz';
 import { Icon } from './components/Icon';
 import { makeDetailFiles } from './detailFakes';
 import { GenFill, type FillChoice } from './GenFill';
-import { species, typeTable } from './pokeapi';
+import { evolutionTable, typeTable } from './pokeapi';
 import { fetchArtwork } from './pokedexFetch';
 import { makeFakes } from './shinyFakes';
 
@@ -248,20 +248,15 @@ export function ShinyRounds({ kind = 'shiny', rounds, setRounds, firstRound, onA
   const genFill = async (c: FillChoice) => {
     const where = c.gen ? `Gen ${c.gen}` : 'any generation';
     if (kind === 'odd') {
-      // Real trivia: needs every Pokémon's types (PokéAPI's type lists — downloaded once, then kept).
+      // Real trivia: every Pokémon's types and how it evolves (PokéAPI — downloaded once, then kept on this device).
       setFilling(true);
       let lists: { nums: number[]; note: string }[] = [];
       try {
-        const plans = planOddRounds(c.count, { gen: c.gen, used: c.skip, types: await typeTable() });
-        for (const p of plans) {
-          // Legendary / mythical: double-checked against PokéAPI's species data for this Pokémon.
-          if (p.rule === 'legendary' || p.rule === 'mythical') {
-            const sp = await species(p.odd).catch(() => null);
-            if (sp && !sp.legendary && !sp.mythical) continue;
-            if (sp) p.note = sp.mythical ? 'MYTHICAL' : 'LEGENDARY';
-          }
-          lists.push({ nums: [p.odd, ...p.matches], note: p.note });
-        }
+        const types = await typeTable();
+        // Without the evolution data (offline, or PokéAPI busy) the type questions still work.
+        const methods = await evolutionTable().catch(() => { onInfo('Evolution questions need PokéAPI’s evolution data — making type questions only for now.'); return new Map<number, string>(); });
+        const plans = planOddRounds(c.count, { gen: c.gen, used: c.skip, types, methods });
+        lists = plans.map((p) => ({ nums: [p.odd, ...p.matches], note: p.note }));
       } catch (e) { onError((e as Error).message); lists = []; } finally { setFilling(false); }
       if (!lists.length) { onError(`Couldn’t make an odd-one-out question from the Pokémon left in ${where}. Tap Reset or pick another generation.`); return; }
       if (lists.length < c.count) onInfo(`Only ${lists.length} fair question${lists.length === 1 ? '' : 's'} left in ${where} — tap Reset to reuse Pokémon, or pick another generation.`);
