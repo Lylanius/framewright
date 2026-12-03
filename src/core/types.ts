@@ -315,6 +315,8 @@ export interface Clip {
   audioFx?: AudioEffect[];
   /** Keep the voice's pitch when the speed changes (default on). */
   keepPitch?: boolean;
+  /** Audio clips: repeat the sound over and over to fill the clip (a background-music bed). */
+  loop?: boolean;
   text?: TextStyle;
   /** For solid colour clips. */
   color?: string;

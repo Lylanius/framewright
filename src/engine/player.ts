@@ -17,6 +17,7 @@ import { CHUNK_SECONDS } from '../core/renderPlan';
 import { animatedFrame, getAnimatedSync, getImage, getImageSync, getPlaybackUrl, loadAnimated } from './media';
 import { segmentPerson } from './ai';
 import { buildChain, chainKey, loadWorklets, type Chain } from './audioChain';
+import { MusicBed } from './musicBed';
 import { syncLuts } from './gpu';
 
 interface ElementEntry {
@@ -52,6 +53,8 @@ export class Player {
   private audioCtx: AudioContext | null = null;
   private master: GainNode | null = null;
   private analysers: AnalyserNode[] = [];
+  /** Looping background music plays through its own gap-free path. */
+  private bed = new MusicBed();
   private timeListeners = new Set<Listener>();
   private stateListeners = new Set<(playing: boolean) => void>();
   selectedIds: string[] = [];
@@ -160,6 +163,7 @@ export class Player {
       this.startWall = performance.now();
       this.holdSince = 0;
       for (const e of this.elements.values()) { e.el.pause(); e.wantPlay = false; }
+      this.bed.stop(); // the music finds its place again on the next frame
     } else this.syncPaused();
     this.emitTime();
     this.requestRender();
@@ -178,8 +182,29 @@ export class Player {
     this.startTime = this._time;
     this.startWall = performance.now();
     try { await this.audioCtx?.resume(); } catch { /* ignore */ }
+    await this.waitForSoundsAtStart();
+    if (!this._playing) return; // paused again while waiting
+    this.startTime = this._time;
+    this.startWall = performance.now();
     this.stateListeners.forEach((f) => f(true));
     this.tick();
+  }
+
+  /** Give the sounds due in the first moments (the intro hit) a moment to finish loading, so they start in step. */
+  private async waitForSoundsAtStart(): Promise<void> {
+    const t = this._time;
+    const music = this.bed.preload(this.project); // the looping tune is decoded up front, so it starts with the first frame
+    const due: HTMLMediaElement[] = [];
+    for (const { clip } of this.mediaClips()) {
+      if (clip.kind !== 'audio') continue;
+      const [rs, re] = this.clipRange(clip);
+      if (t < rs - 0.6 || t >= re) continue;
+      const e = this.element(clip);
+      if (e && e.el.readyState < 3) due.push(e.el);
+    }
+    const began = performance.now();
+    while (performance.now() - began < 500 && due.some((el) => el.readyState < 3 && !el.error)) await new Promise((r) => setTimeout(r, 15));
+    await Promise.race([music, new Promise((r) => setTimeout(r, Math.max(0, 600 - (performance.now() - began))))]);
   }
 
   pause(): void {
@@ -189,6 +214,7 @@ export class Player {
     for (const c of this.cacheEls) c.pause();
     cancelAnimationFrame(this.raf);
     for (const e of this.elements.values()) { e.el.pause(); e.wantPlay = false; }
+    this.bed.stop();
     this.masterEl = null;
     this.setQuality(1);
     this.stateListeners.forEach((f) => f(false));
@@ -215,6 +241,7 @@ export class Player {
       this.master = this.audioCtx.createGain();
       const splitter = this.audioCtx.createChannelSplitter(2);
       this.master.connect(this.audioCtx.destination);
+      this.bed.attach(this.audioCtx, this.master);
       this.master.connect(splitter);
       for (let i = 0; i < 2; i++) {
         const an = this.audioCtx.createAnalyser();
@@ -342,6 +369,7 @@ export class Player {
   private mediaClips(): { clip: Clip; trackMuted: boolean; trackHidden: boolean; visual: boolean }[] {
     const out = [];
     for (const t of this.project.tracks) for (const c of t.clips) {
+      if (c.loop) continue; // looped music is played by the music bed, not a media element
       if (c.kind === 'video' || c.kind === 'audio') out.push({ clip: c, trackMuted: !!t.muted, trackHidden: !!t.hidden, visual: t.kind === 'visual' });
     }
     return out;
@@ -362,7 +390,8 @@ export class Player {
     }
     const tol = 0.5 / this.project.settings.fps;
     for (const { clip } of this.mediaClips()) {
-      if (clip.kind !== 'video') continue;
+      // Sounds too: the intro sting/boom sits right at the start, so it has to be loaded *before*
+      // Play is pressed, or it arrives late and its first moments are lost.
       const [rs, re] = this.clipRange(clip);
       if (t < rs - PRELOAD_AHEAD || t >= re) continue;
       const e = this.element(clip);
@@ -378,6 +407,7 @@ export class Player {
   /** While playing: keep elements in step with the clock. */
   private syncPlaying(t: number): void {
     const fps = this.project.settings.fps;
+    this.bed.sync(this.project, t);
     for (const { clip, trackMuted } of this.mediaClips()) {
       const [rs, re] = this.clipRange(clip);
       const active = t >= rs && t < re;
@@ -505,6 +535,7 @@ export class Player {
         this.startTime = t;
         this.startWall = performance.now();
         for (const e of this.elements.values()) e.el.pause();
+        this.bed.stop();
       } else {
         this._time = end;
         this.pause();
@@ -732,6 +763,7 @@ export class Player {
 
   dispose(): void {
     this.pause();
+    this.bed.stop();
     for (const id of [...this.elements.keys()]) this.destroyElement(id);
     for (const c of this.cacheEls) { c.removeAttribute('src'); c.load(); c.remove(); }
     this.cacheEls = [];

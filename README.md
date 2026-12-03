@@ -98,7 +98,7 @@ src/
     motion.ts       In/out/loop motion presets;  stickers.ts  original sticker pack (SVG)
     templates.ts    Slots, fill, project ⇄ template;  builtinTemplates.ts  starter templates
     brand.ts        Brand kits: restyle, logo placement, intro/outro
-    quiz.ts         Quiz maker (rounds → clips);  sfx.ts  synthesised sound effects;  snap.ts  smart guides, align, distribute
+    quiz.ts         Quiz maker (rounds → clips);  sfx.ts  synthesised sound effects;  music.ts  quiz background loops + ducking;  snap.ts  smart guides, align, distribute
     effects.ts      Effect catalogue + colour-matrix maths
     transitions.ts  Transition catalogue, windows at cuts, extended source timing
     captions.ts     SRT/VTT parse + write, word timing, chunking, caption operations

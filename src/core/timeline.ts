@@ -48,7 +48,7 @@ export function projectDuration(p: Project): number {
 
 /** Longest the clip can be on the timeline given its source media (Infinity for stills/text). */
 export function maxClipDuration(p: Project, c: Clip): number {
-  if ((c.kind !== 'video' && c.kind !== 'audio') || c.freeze) return Infinity;
+  if ((c.kind !== 'video' && c.kind !== 'audio') || c.freeze || c.loop) return Infinity;
   const m = p.media.find((x) => x.id === c.mediaId);
   if (!m || !m.duration) return Infinity;
   return Math.max(MIN_CLIP, (m.duration - c.sourceIn) / c.speed);

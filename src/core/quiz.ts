@@ -6,6 +6,7 @@
  */
 import { createClipFromMedia, createShapeClip, createTextClip, createTrack, defaultShape } from './defaults';
 import { createEffect } from './effects';
+import { buildMusicClips, MUSIC_DEFAULT_VOLUME, type MusicId } from './music';
 import { createMask } from './masks';
 import { addUnderlayClip, createTrackAbove, projectDuration } from './timeline';
 import type { Clip, ClipMotion, MediaItem, Project, QuizMeta, ShapeStyle, TextStyle, Track } from './types';
@@ -94,14 +95,18 @@ export interface QuizOptions {
   answerSize: number;
   /** 2×2 grid, or one answer per row (wider buttons for long answers). */
   answerLayout: 'grid' | 'list';
-  sounds: { tick?: MediaItem; tock?: MediaItem; ding?: MediaItem; whoosh?: MediaItem; boom?: MediaItem; sting?: MediaItem; sparkle?: MediaItem; introVoice?: MediaItem };
+  /** Background music under the whole video: one of the built-in loops, an uploaded file, or none. */
+  music?: MusicId | 'custom' | 'none';
+  /** How loud the music is (0–1). It dips to 4% under cries and voice-overs. */
+  musicVolume?: number;
+  sounds: { music?: MediaItem; tick?: MediaItem; tock?: MediaItem; ding?: MediaItem; whoosh?: MediaItem; boom?: MediaItem; sting?: MediaItem; sparkle?: MediaItem; introVoice?: MediaItem };
 }
 
 export const DEFAULT_QUIZ: Omit<QuizOptions, 'sounds'> = {
   title: "WHO'S THAT\nPOKÉMON?", firstRound: 1, showRound: true, thinkSeconds: 5, revealSeconds: 3,
   hide: 'zoom', zoom: 3.5, background: 'streaks', bgColour: '#e3141f', accent: '#ffd23f', countdown: 'bar', answerSize: 1, answerLayout: 'grid',
   burst: true, intro: true, introSeconds: 2.5, introSound: 'boom', introSub: 'round', introText: '',
-  endScreen: false, watermark: '@WhoDatMon', ramp: false, zoomStyle: 'zoom',
+  endScreen: false, watermark: '@WhoDatMon', ramp: false, zoomStyle: 'zoom', music: 'none', musicVolume: MUSIC_DEFAULT_VOLUME,
 };
 
 export const SHINY_TITLE = 'SPOT THE\nREAL SHINY!';
@@ -856,6 +861,14 @@ export function buildQuiz(p: Project, rounds: QuizRound[], o: QuizOptions): { pr
     const at = createTrack('audio', name);
     at.clips = list.slice().sort((a, b) => a.start - b.start);
     q = { ...q, tracks: [...q.tracks, at] };
+  }
+  // Background music: one bed under the whole video, dipping under every cry and voice-over.
+  if (o.sounds.music && o.music !== 'none') {
+    const windows = [...cries, ...voice].map((c) => [c.start, c.start + c.duration] as [number, number]);
+    const clips = buildMusicClips(o.sounds.music, start0, total, Math.max(0, Math.min(1, o.musicVolume ?? MUSIC_DEFAULT_VOLUME)), windows);
+    const mt = createTrack('audio', 'Background music');
+    mt.clips = clips;
+    q = { ...q, tracks: [...q.tracks, mt] };
   }
   const meta: QuizMeta = { kind: o.kind ?? 'guess', rounds: rounds.length, firstRound: o.firstRound, start: start0, roundStarts: plan.map((x) => roundsStart + x.at), roundLengths: plan.map((x) => x.len) };
   return { project: { ...q, quiz: meta }, start: start0, end: start0 + total };

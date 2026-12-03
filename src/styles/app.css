@@ -750,6 +750,9 @@ canvas.curves { width: 100%; max-width: 240px; aspect-ratio: 1; border-radius: 6
 .dex-inputs.one .dex-field span { display: none; }
 
 /* Quiz type: five choices in a tidy grid */
+.quiz-music { display: flex; flex-direction: column; gap: 8px; padding: 8px 0; border-top: 1px solid var(--line); }
+.seg.music-seg { display: grid; grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); width: 100%; }
+.seg.music-seg button { height: auto; min-height: 30px; padding: 4px 8px; white-space: normal; line-height: 1.2; }
 .seg.quiz-kinds { display: grid; grid-template-columns: 1fr 1fr; width: 100%; }
 .seg.quiz-kinds button { height: auto; min-height: 30px; padding: 4px 8px; white-space: normal; line-height: 1.2; }
 .seg.quiz-kinds button:first-child { grid-column: 1 / -1; }

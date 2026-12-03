@@ -1,6 +1,7 @@
 /** Quiz maker dialog: questions in → finished quiz rounds on the timeline. */
 import { useEffect, useRef, useState } from 'react';
 import { buildQuiz, DEFAULT_QUIZ, isGridKind, MILESTONE_MIN_ROUNDS, QUIZ_TITLES, quizLength, RAMP_MIN_ROUNDS, type HideMode, type QuizKind, type QuizOptions, type QuizRound } from '../core/quiz';
+import { MUSIC, musicFile, type MusicId } from '../core/music';
 import { formatStat, HILO_QUESTIONS } from '../core/pokeExtras';
 import { SFX, sfxFile } from '../core/sfx';
 import { formatShort } from '../core/time';
@@ -65,6 +66,28 @@ function playFile(f: Blob) {
   playing.onended = () => URL.revokeObjectURL(url);
   void playing.play().catch(() => URL.revokeObjectURL(url));
 }
+/** "Hear it": the chosen music, repeating, at the chosen volume, until stopped. */
+let playingMusic: HTMLAudioElement | null = null;
+const musicCache = new Map<string, File>();
+function stopMusic(): void {
+  if (!playingMusic) return;
+  playingMusic.pause();
+  URL.revokeObjectURL(playingMusic.src);
+  playingMusic = null;
+}
+function playMusic(f: Blob, volume: number): void {
+  stopMusic();
+  const a = new Audio(URL.createObjectURL(f));
+  a.loop = true;
+  a.volume = Math.min(1, volume);
+  playingMusic = a;
+  void a.play().catch(() => stopMusic());
+}
+const builtInMusic = (id: MusicId): File => {
+  let f = musicCache.get(id);
+  if (!f) { f = musicFile(MUSIC.find((m) => m.id === id)!); musicCache.set(id, f); }
+  return f;
+};
 const playSfx = (id: string) => { const d = SFX.find((x) => x.id === id); if (d) playFile(sfxFile(d)); };
 
 export function QuizMaker({ onClose }: { onClose: () => void }) {
@@ -86,6 +109,11 @@ export function QuizMaker({ onClose }: { onClose: () => void }) {
   const [editing, setEditing] = useState<number | null>(null); // round whose close-up is open
   const [voice, setVoice] = useState<File | null>(null); // optional intro voice / sound
   const voiceRef = useRef<HTMLInputElement>(null);
+  const [customMusic, setCustomMusic] = useState<File | null>(null); // the music file you chose yourself
+  const [hearing, setHearing] = useState(false);
+  const musicRef = useRef<HTMLInputElement>(null);
+  useEffect(() => stopMusic, []); // silence when the dialog closes
+  useEffect(() => { if (playingMusic) playingMusic.volume = Math.min(1, opts.musicVolume ?? 0.18); }, [opts.musicVolume]);
   const [roundText, setRoundText] = useState<string | null>(null); // what's typed in "from", so the box can be emptied while typing
   const settings = useApp((s) => s.project?.settings);
   const { sounds: _s, ...look } = opts; void _s;
@@ -176,6 +204,8 @@ export function QuizMaker({ onClose }: { onClose: () => void }) {
       toast(need[opts.kind]);
       return;
     }
+    if (opts.music === 'custom' && !customMusic) { toast('Choose a music file first — or pick one of the built-in tunes.', 'error'); return; }
+    stopMusic(); setHearing(false);
     setBusy(true);
     try {
       // One at a time so each round keeps its own picture even if one file fails.
@@ -191,6 +221,11 @@ export function QuizMaker({ onClose }: { onClose: () => void }) {
       const introId = opts.intro && opts.introSound !== 'none' ? opts.introSound : null;
       if (opts.sounds) for (const id of ['tick', 'tock', opts.kind === 'shiny' ? 'sparkle' : 'ding', 'whoosh', ...(introId ? [introId] : [])]) sfxIds.push((await importFiles([sfxFile(SFX.find((x) => x.id === id)!)]))[0]);
       const voiceId = opts.intro && voice ? (await importFiles([voice]))[0] : undefined;
+      // Background music: a built-in loop (made on the spot, offline) or the file you chose.
+      let musicId: string | undefined;
+      const musicSource = opts.music === 'custom' ? customMusic : opts.music && opts.music !== 'none' ? builtInMusic(opts.music) : null;
+      if (musicSource) musicId = (await importFiles([musicSource]))[0];
+      if (musicSource && !musicId) toast('That music file couldn’t be opened, so the video has no background music.', 'error');
       const media = useApp.getState().project!.media;
       const byId = (id?: string) => media.find((m) => m.id === id) as MediaItem | undefined;
       let missedCry = 0;
@@ -207,7 +242,7 @@ export function QuizMaker({ onClose }: { onClose: () => void }) {
         const correctText = r.answers[r.correct]?.trim();
         return { picture: byId(picIds[i])!, answers, correct: Math.max(0, answers.indexOf(correctText ?? '')), focus: r.focus, zoom: r.zoom };
       }).filter((r) => r.picture);
-      const o: QuizOptions = { ...opts, sounds: { tick: byId(sfxIds[0]), tock: byId(sfxIds[1]), ding: opts.kind === 'shiny' ? undefined : byId(sfxIds[2]), sparkle: opts.kind === 'shiny' ? byId(sfxIds[2]) : undefined, whoosh: byId(sfxIds[3]), boom: introId === 'boom' ? byId(sfxIds[4]) : undefined, sting: introId === 'sting' ? byId(sfxIds[4]) : undefined, introVoice: byId(voiceId) } };
+      const o: QuizOptions = { ...opts, sounds: { tick: byId(sfxIds[0]), tock: byId(sfxIds[1]), ding: opts.kind === 'shiny' ? undefined : byId(sfxIds[2]), sparkle: opts.kind === 'shiny' ? byId(sfxIds[2]) : undefined, whoosh: byId(sfxIds[3]), boom: introId === 'boom' ? byId(sfxIds[4]) : undefined, sting: introId === 'sting' ? byId(sfxIds[4]) : undefined, introVoice: byId(voiceId), music: byId(musicId) } };
       if (missedCry) toast(`${missedCry} cry sound${missedCry === 1 ? '' : 's'} couldn’t be opened by this browser, so ${missedCry === 1 ? 'that round has' : 'those rounds have'} no cry.`, 'error');
       let start = 0;
       apply(`Quiz: ${qr.length} round${qr.length === 1 ? '' : 's'}`, (p) => { const r = buildQuiz(p, qr, o); start = r.start; return r.project; });
@@ -354,6 +389,36 @@ export function QuizMaker({ onClose }: { onClose: () => void }) {
             )}
           </div>
           <label className="row"><input type="checkbox" checked={opts.sounds} onChange={() => set({ sounds: !opts.sounds })} /> Sound effects (whoosh, tick-tock, {opts.kind === 'shiny' ? 'sparkle' : 'chime'}{opts.intro ? ', boom' : ''})</label>
+          <div className="quiz-music" role="group" aria-label="Background Music">
+            <div className="label">Background Music</div>
+            <Seg label="Music source" className="music-seg" value={opts.music ?? 'none'} onChange={(v: NonNullable<QuizOptions['music']>) => { stopMusic(); setHearing(false); set({ music: v }); }}
+              options={[{ value: 'none', label: 'None' }, ...MUSIC.map((m) => ({ value: m.id, label: m.name })), { value: 'custom', label: 'Custom MP3/WAV' }]} />
+            {opts.music && opts.music !== 'none' && opts.music !== 'custom' && <small className="faint">{MUSIC.find((m) => m.id === opts.music)?.description} Made by Framewright, so it’s 100% copyright-free and works offline.</small>}
+            {opts.music === 'custom' && (
+              <div className="row wrap" style={{ gap: 6 }}>
+                <button className="btn sm" onClick={() => musicRef.current?.click()}><Icon name="upload" size={13} />{customMusic ? 'Choose a different file' : 'Choose a music file'}</button>
+                <small className="grow faint" style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{customMusic ? customMusic.name : 'MP3 or WAV — use music you’re allowed to use.'}</small>
+                <input ref={musicRef} type="file" accept="audio/*,.mp3,.wav,.m4a,.ogg" hidden aria-label="Music file" onChange={(e) => {
+                  const f = e.target.files?.[0]; e.target.value = '';
+                  if (f) { stopMusic(); setHearing(false); setCustomMusic(f); }
+                }} />
+              </div>
+            )}
+            {opts.music && opts.music !== 'none' && (
+              <>
+                <div className="row" style={{ gap: 6 }}>
+                  <div className="grow"><PropRow label="Music volume" value={opts.musicVolume ?? 0.18} min={0} max={1} step={0.01} display={100} unit="%" onChange={(v) => set({ musicVolume: v })} /></div>
+                  <button className="icon-btn sm" disabled={opts.music === 'custom' && !customMusic} aria-pressed={hearing} aria-label={hearing ? 'Stop the music' : 'Hear the music'}
+                    onClick={() => {
+                      if (hearing) { stopMusic(); setHearing(false); return; }
+                      const f = opts.music === 'custom' ? customMusic : builtInMusic(opts.music as MusicId);
+                      if (f) { playMusic(f, opts.musicVolume ?? 0.18); setHearing(true); }
+                    }}><Icon name={hearing ? 'pause' : 'play'} size={13} /></button>
+                </div>
+                <small className="faint">Repeats for the whole video and fades out over the last 0.8 s. {opts.kind === 'cry' || voice ? 'Dips to 4% while a cry or your voice plays.' : ''}</small>
+              </>
+            )}
+          </div>
         </div>
         {isShiny ? <ShinyRounds key={gridKind} kind={gridKind} rounds={gridRounds} setRounds={setGridRounds} firstRound={opts.firstRound} activeId={shinyShown.id} onActive={setActive} onError={(m) => toast(m, 'error')} onInfo={(m) => toast(m)} /> : (
         <div className="quiz-rounds">

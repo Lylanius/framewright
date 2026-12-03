@@ -10,6 +10,7 @@ import { ALL_FORMATS, AudioBufferSink, Input } from 'mediabunny';
 import { valueAt } from '../core/keyframes';
 import { clipEnd } from '../core/timeline';
 import type { Clip, Project } from '../core/types';
+import { isSeamlessLoop } from '../core/music';
 import { getData } from './media';
 import { isRemote, toSource } from './mediaSource';
 import { buildChain, hasTail, loadWorklets, needsWorklet } from './audioChain';
@@ -36,6 +37,10 @@ export function audibleClips(p: Project): Clip[] {
   }
   return out;
 }
+
+/** One stretch of a clip to mix: timeline times a→b, from source times srcA→srcB. */
+interface Slice { a: number; b: number; srcA: number; srcB: number; seam: boolean; seamStart: boolean; seamEnd: boolean }
+const SEAM_FADE = 0.004;
 
 interface Decoder {
   input?: Input;
@@ -105,6 +110,33 @@ export class AudioMixer {
     return { data, rate, start };
   }
 
+  /**
+   * The pieces of a clip to play between timeline times a and b. A normal clip is one piece. A looped clip
+   * (background music) is cut wherever the sound runs out and starts again from its beginning.
+   */
+  private slices(clip: Clip, a: number, b: number): Slice[] {
+    const localA = a - clip.start, localB = b - clip.start;
+    const m = clip.loop ? this.project.media.find((x) => x.id === clip.mediaId) : undefined;
+    const len = m?.duration ?? 0;
+    if (!clip.loop || len < 0.05) {
+      const srcA = clip.reverse ? clip.sourceIn + (clip.duration - localB) * clip.speed : clip.sourceIn + localA * clip.speed;
+      return [{ a, b, srcA, srcB: srcA + (localB - localA) * clip.speed, seam: false, seamStart: false, seamEnd: false }];
+    }
+    const out: Slice[] = [];
+    const seamless = isSeamlessLoop(m!.name);
+    const sp = clip.speed;
+    let at = a, pos = clip.sourceIn + localA * sp;
+    for (let guard = 0; at < b - 1e-6 && guard < 100000; guard++) {
+      const q = ((pos % len) + len) % len;
+      const seg = Math.min(b - at, (len - q) / sp);
+      if (seg > 1e-4) out.push({ a: at, b: at + seg, srcA: q, srcB: q + seg * sp, seam: !seamless, seamStart: q < 1e-3, seamEnd: q + seg * sp >= len - 1e-3 });
+      at += Math.max(seg, 0);
+      pos += Math.max(seg, 0) * sp;
+      if (seg <= 1e-9) pos += 1e-6; // never stall on a rounding sliver
+    }
+    return out;
+  }
+
   /** Mix the timeline range [t0, t1) into an AudioBuffer. */
   async renderRange(t0: number, t1: number): Promise<AudioBuffer> {
     const clips = audibleClips(this.project);
@@ -120,35 +152,42 @@ export class AudioMixer {
     for (const clip of clips) {
       const a = Math.max(clip.start, T0), b = Math.min(clipEnd(clip), t1);
       if (b - a <= 1e-4) continue;
-      const localA = a - clip.start, localB = b - clip.start;
-      // Source-time range covered by this slice.
-      const srcA = clip.reverse ? clip.sourceIn + (clip.duration - localB) * clip.speed : clip.sourceIn + localA * clip.speed;
-      const srcB = srcA + (localB - localA) * clip.speed;
-      const dec = await this.decodeRange(clip.mediaId!, srcA - 0.05, srcB + 0.05);
-      if (!dec) continue;
-      const buf = ctx.createBuffer(dec.data.length, dec.data[0].length, dec.rate);
-      dec.data.forEach((ch, i) => {
-        if (clip.reverse) ch.reverse();
-        buf.copyToChannel(ch as Float32Array<ArrayBuffer>, i);
-      });
-      const node = ctx.createBufferSource();
-      node.buffer = buf;
-      node.playbackRate.value = clip.speed;
-      const comp = clip.keepPitch !== false && Math.abs(clip.speed - 1) > 1e-3 ? 1 / clip.speed : 1;
-      const chain = buildChain(ctx, clip, workletsOk, comp);
-      const gain = ctx.createGain();
-      node.connect(chain.input);
-      chain.output.connect(gain).connect(master);
-      // Volume envelope, sampled every 20 ms (covers keyframes and fades).
-      const step = 0.02;
-      gain.gain.setValueAtTime(clipGain(clip, localA), a - T0);
-      for (let lt = localA + step; lt <= localB + step; lt += step) {
-        const when = Math.max(0, lt - localA + (a - T0));
-        gain.gain.linearRampToValueAtTime(clipGain(clip, Math.min(lt, clip.duration)), when);
+      for (const sl of this.slices(clip, a, b)) {
+        const localA = sl.a - clip.start, localB = sl.b - clip.start;
+        const dec = await this.decodeRange(clip.mediaId!, sl.srcA - 0.05, sl.srcB + 0.05);
+        if (!dec) continue;
+        const buf = ctx.createBuffer(dec.data.length, dec.data[0].length, dec.rate);
+        dec.data.forEach((ch, i) => {
+          if (clip.reverse && !clip.loop) ch.reverse();
+          buf.copyToChannel(ch as Float32Array<ArrayBuffer>, i);
+        });
+        const node = ctx.createBufferSource();
+        node.buffer = buf;
+        node.playbackRate.value = clip.speed;
+        const comp = clip.keepPitch !== false && Math.abs(clip.speed - 1) > 1e-3 ? 1 / clip.speed : 1;
+        const chain = buildChain(ctx, clip, workletsOk, comp);
+        const gain = ctx.createGain();
+        const seam = sl.seam ? ctx.createGain() : null;
+        if (seam) {
+          // A looped file that wasn't made to loop can jump where its end meets its start: a 4 ms fade hides the click.
+          const t0 = sl.a - T0, t1b = sl.b - T0;
+          seam.gain.setValueAtTime(sl.seamStart ? 0 : 1, t0);
+          if (sl.seamStart) seam.gain.linearRampToValueAtTime(1, t0 + SEAM_FADE);
+          if (sl.seamEnd) { seam.gain.setValueAtTime(1, Math.max(t0 + SEAM_FADE, t1b - SEAM_FADE)); seam.gain.linearRampToValueAtTime(0, t1b); }
+          node.connect(seam).connect(chain.input);
+        } else node.connect(chain.input);
+        chain.output.connect(gain).connect(master);
+        // Volume envelope, sampled every 20 ms (covers keyframes and fades).
+        const step = 0.02;
+        gain.gain.setValueAtTime(clipGain(clip, localA), sl.a - T0);
+        for (let lt = localA + step; lt <= localB + step; lt += step) {
+          const when = Math.max(0, lt - localA + (sl.a - T0));
+          gain.gain.linearRampToValueAtTime(clipGain(clip, Math.min(lt, clip.duration)), when);
+        }
+        const bufDur = dec.data[0].length / dec.rate;
+        const offset = clip.reverse && !clip.loop ? bufDur - (sl.srcB - dec.start) : sl.srcA - dec.start;
+        node.start(sl.a - T0, Math.max(0, offset), sl.srcB - sl.srcA);
       }
-      const bufDur = dec.data[0].length / dec.rate;
-      const offset = clip.reverse ? bufDur - (srcB - dec.start) : srcA - dec.start;
-      node.start(a - T0, Math.max(0, offset), srcB - srcA);
     }
     const out = await ctx.startRendering();
     if (!pre) return out;
