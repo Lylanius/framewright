@@ -14,6 +14,7 @@ import { dexRange, pickDex } from '../core/pokedex';
 import { genOf, pickDistractors, type TypeTable } from '../core/pokeTrivia';
 import { species, typeTable } from './pokeapi';
 import { fetchArtwork } from './pokedexFetch';
+import { saveThumbnail } from './thumbnail';
 import { VoiceRecorder } from './VoiceRecorder';
 import { ZoomEditor } from './ZoomEditor';
 import { useApp, useTime } from './store';
@@ -204,6 +205,20 @@ export function QuizMaker({ onClose }: { onClose: () => void }) {
     } finally { setBusy(false); }
   };
 
+  const [thumbBusy, setThumbBusy] = useState(false);
+  /** Save a 1920×1080 PNG of the round being previewed, with every card neutral (no answer shown). */
+  const thumbnail = async () => {
+    if (!settings) return;
+    setThumbBusy(true);
+    try {
+      const rounds = shinyOk.length || gridRounds.length;
+      const file = await saveThumbnail(shinyShown.order.map((src) => shinyShown.urls[src]), look, rounds, settings, useApp.getState().project?.name ?? 'quiz');
+      if (file) toast(`Saved ${file}`, 'success');
+    } catch (e) {
+      toast((e as Error).message, 'error');
+    } finally { setThumbBusy(false); }
+  };
+
   return (
     <Dialog title="Quiz maker" onClose={onClose} width={1000} footer={<>
       <span className="faint" style={{ marginRight: 'auto', fontSize: 12, alignSelf: 'center' }}>{readyCount} round{readyCount === 1 ? '' : 's'} ready · {formatShort(quizLength(opts, readyCount))}</span>
@@ -214,6 +229,12 @@ export function QuizMaker({ onClose }: { onClose: () => void }) {
         <div className="quiz-preview-col">
           {settings && <QuizPreview settings={settings} opts={look} round={shown} roundNumber={opts.firstRound + (isShiny ? shinyShownIndex : shownIndex)}
             shiny={isShiny ? { urls: shinyShown.order.map((src) => shinyShown.urls[src]), correct: gridCorrect(gridKind, shinyShown), note: shinyShown.note, marks: gridKind === 'detail' ? gridMarks(shinyShown) : undefined } : undefined} />}
+          {settings && isShiny && (
+            <button className="btn sm" style={{ marginTop: 8, width: '100%' }} disabled={thumbBusy} onClick={() => void thumbnail()}
+              title="A 1920×1080 picture for YouTube: this round’s four Pokémon on the right, the title on the left">
+              <Icon name="download" size={13} />{thumbBusy ? 'Making…' : 'Save 16:9 Thumbnail'}
+            </button>
+          )}
         </div>
         <div className="quiz-opts">
           <div className="field"><span>Quiz type</span>

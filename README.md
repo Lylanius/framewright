@@ -63,6 +63,10 @@ The embedded link is great for quick edits, but auto-captions, background remova
 
 Schedule a finished video to YouTube, Instagram and TikTok at once — shared or per-platform captions, titles and hashtags, a weekly posting queue and a calendar. In the desktop app it can post for you once you connect your accounts (your own free developer access for each platform); everywhere else it reminds you at the time with the caption copied and the video ready to share. Set-up and limits: [docs/POSTING.md](docs/POSTING.md).
 
+## Save 16:9 Thumbnail
+
+In the Quiz maker, the four-picture styles (*Spot the real shiny*, *Spot the fake shiny*, *Odd one out*, *Detail detective*) have a **Save 16:9 Thumbnail** button under the round preview. It saves a crisp 1920 × 1080 PNG of the round you’re previewing: its four pictures as a neutral A/B/C/D grid on the right (no answer shown, nothing dimmed or glowing), your quiz background, and on the left the number of rounds in big yellow outlined letters (“30 ROUNDS”) over a bright green pill with the quiz type (“REAL VS FAKE” for both shiny styles, “ODD ONE OUT”, “DETAIL DETECTIVE”). The count is the rounds that are ready to add (all your listed rounds if none are ready yet). All four pictures must be chosen first. It’s drawn on your device with the same engine as the video — nothing is uploaded.
+
 ## Quiz-first mode
 
 On by default. The projects screen leads with a big **New quiz video** button: one tap makes a 9:16 project and opens the Quiz maker on it. In the editor, the tool bar shows just **Quiz maker** (plus **Edit** when a clip is selected) and **More tools**, which brings back every other tool; **Fewer tools** tucks them away again. Other video sizes are under “Start a different kind of video”. Nothing is removed — switch it off with the **Quiz-first** tick box on the projects screen, or from the ⋯ menu in the editor. The choice is remembered on that device.

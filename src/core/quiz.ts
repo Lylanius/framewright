@@ -590,3 +590,96 @@ function lighten(hex: string, k: number): string {
   const c = [n >> 16, (n >> 8) & 255, n & 255].map((v) => Math.round(v + (255 - v) * k));
   return '#' + c.map((v) => v.toString(16).padStart(2, '0')).join('');
 }
+
+
+/* ---------------- 16:9 thumbnail ---------------- */
+
+/** YouTube-style thumbnail size. */
+export const THUMB_W = 1920;
+export const THUMB_H = 1080;
+
+/** The green pill under the round count: what kind of quiz this is. */
+export const THUMB_LABELS: Record<QuizKind, string> = {
+  guess: "WHO'S THAT?", shiny: 'REAL VS FAKE', fake: 'REAL VS FAKE', odd: 'ODD ONE OUT', detail: 'DETAIL DETECTIVE',
+};
+
+/** "30 ROUNDS" (or "1 ROUND"). */
+export function thumbRoundsText(rounds: number): string {
+  const n = Math.max(1, Math.floor(rounds));
+  return `${n} ROUND${n === 1 ? '' : 'S'}`;
+}
+
+/**
+ * A 1920 × 1080 thumbnail as an ordinary one-second project: the quiz's own
+ * background, a neutral A/B/C/D grid on the right (no answer shown, nothing
+ * dimmed or glowing) and big outlined text on the left — the round count in the
+ * accent colour, and a bright green pill with the quiz type.
+ * `base` is any project; its size is set to 1920 × 1080 here.
+ */
+export function buildThumbnail(
+  base: Project,
+  pictures: MediaItem[],
+  o: Pick<QuizOptions, 'background' | 'bgColour' | 'accent' | 'kind'>,
+  rounds: number,
+): Project {
+  const W = THUMB_W, H = THUMB_H, navy = '#1b2a57', dur = 1;
+  let q: Project = { ...base, settings: { ...base.settings, width: W, height: H }, tracks: [], media: pictures };
+  const bgStyle: ShapeStyle = { ...defaultShape(o.background, q.settings), fill: o.bgColour };
+  if (o.background === 'speedlines') bgStyle.fill2 = lighten(o.bgColour, 0.25);
+  if (o.background === 'streaks') { bgStyle.fill2 = lighten(o.bgColour, 0.3); bgStyle.color2 = darken(o.bgColour, 0.25); }
+  q = addUnderlayClip(q, createShapeClip(bgStyle, 0, dur));
+
+  const tracks: Track[] = [];
+  const put = (c: Clip) => { const t = createTrack('visual', c.name); t.clips.push(c); tracks.push(t); };
+
+  // Right: the 2 × 2 grid, centred in the right-hand half.
+  const tile = 400, gap = 36, gx = 1432, gy = H / 2;
+  const cardStyle: ShapeStyle = { ...defaultShape('rect'), width: tile, height: tile, radius: tile * 0.1, fill: '#ffffff', fill2: '#dfeaff', stroke: navy, strokeWidth: 9, shadow: 14 };
+  for (let i = 0; i < 4; i++) {
+    const cx = gx + ((i % 2) - 0.5) * (tile + gap), cy = gy + (Math.floor(i / 2) - 0.5) * (tile + gap);
+    const x = (cx - W / 2) / W, y = (cy - H / 2) / H;
+    const card = createShapeClip(cardStyle, 0, dur);
+    card.name = `Card ${'ABCD'[i]}`;
+    card.transform = { ...card.transform, x, y };
+    put(card);
+    const m = pictures[i];
+    if (m) {
+      const pic = createClipFromMedia(m, 0);
+      pic.duration = dur;
+      pic.fit = 'contain';
+      pic.name = `Picture ${'ABCD'[i]}`;
+      pic.transform = { ...pic.transform, x, y, scale: pictureScale(q, m, tile * 0.8) };
+      put(pic);
+    }
+    const letter = text(0, dur, y - (tile * 0.36) / H, x - (tile * 0.36) / W, {
+      content: 'ABCD'[i], fontFamily: 'Archivo Black', fontSize: Math.round(tile * 0.14), color: navy, background: o.accent, backgroundBorder: navy, backgroundBorderWidth: 6,
+      backgroundPadding: Math.round(tile * 0.035), backgroundRadius: Math.round(tile * 0.05), backgroundFull: true, boxWidth: (tile * 0.12) / W, align: 'center',
+    });
+    letter.name = `Letter ${'ABCD'[i]}`;
+    put(letter);
+  }
+
+  // Left: "[N] ROUNDS" over the quiz-type pill, both centred in the left-hand zone.
+  const zoneX = 525, zoneW = 930, cx = (zoneX - W / 2) / W;
+  const roundsText = thumbRoundsText(rounds);
+  const big = Math.max(60, Math.min(190, Math.floor((zoneW * 0.93) / capsWidth(roundsText, 1))));
+  const title = text(0, dur, -0.11, cx, {
+    content: roundsText, fontFamily: 'Archivo Black', fontSize: big, color: o.accent, uppercase: true, strokeColor: navy, strokeWidth: Math.round(big * 0.16),
+    singleLine: true, boxWidth: zoneW / W, align: 'center', lineHeight: 1, shadowColor: 'rgba(0,0,0,0.4)', shadowOffsetY: 10,
+  });
+  title.name = 'Rounds';
+  put(title);
+  const label = THUMB_LABELS[o.kind ?? 'guess'];
+  const pillW = zoneW * 0.9;
+  const small = Math.max(30, Math.min(104, Math.floor((pillW * 0.84) / capsWidth(label, 1))));
+  const pill = text(0, dur, 0.2, cx, {
+    content: label, fontFamily: 'Archivo Black', fontSize: small, color: '#ffffff', uppercase: true, strokeColor: navy, strokeWidth: Math.round(small * 0.14),
+    background: SHINY_GREEN, backgroundBorder: navy, backgroundBorderWidth: 10, backgroundPadding: Math.round(small * 0.42), backgroundRadius: 999,
+    backgroundBlock: true, singleLine: true, boxWidth: pillW / W, align: 'center', lineHeight: 1.05, shadowColor: 'rgba(0,0,0,0.4)', shadowOffsetY: 8,
+  });
+  pill.name = 'Quiz type';
+  put(pill);
+
+  for (const t of tracks) q = createTrackAbove(q, t);
+  return q;
+}
