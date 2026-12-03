@@ -17,7 +17,7 @@ import { applyEffects, hasPixelEffects, layerContextSettings, motionOffsets } fr
 import { renderTextLayer, textAnimState } from './textRender';
 import { renderTransition } from './transitionRender';
 import { applyMasks } from './maskRender';
-import { renderPlaceholder, renderShapeLayer } from './shapeRender';
+import { renderPlaceholder, renderShapeLayer, shapeLayerSize } from './shapeRender';
 import { motionState } from '../core/motion';
 
 export interface VisualFrame {
@@ -108,6 +108,7 @@ function drawClip(ctx: CanvasRenderingContext2D, rawClip: Clip, t: number, env: 
   let extraOpacity = 1, extraDy = 0, extraScale = 1;
 
   let mask: CanvasImageSource | null = null;
+  let softLayer = false;
   const bg = clip.effects.find((e) => e.type === 'bgRemove' && e.enabled);
   if ((clip.kind === 'video' || clip.kind === 'image') && clip.placeholder && !clip.mediaId) {
     // Empty template slot: shown in the preview only; exports leave it out.
@@ -132,8 +133,10 @@ function drawClip(ctx: CanvasRenderingContext2D, rawClip: Clip, t: number, env: 
     crop = { left: 0, top: 0, right: 0, bottom: 0 };
   } else if (clip.kind === 'shape' && clip.shape) {
     const layer = renderShapeLayer(clip.shape, S, local, clip.duration);
+    const size = shapeLayerSize(layer);
+    softLayer = size.w !== layer.width;
     src = layer; srcW = layer.width; srcH = layer.height;
-    drawW = srcW; drawH = srcH;
+    drawW = size.w; drawH = size.h;
     crop = { left: 0, top: 0, right: 0, bottom: 0 };
   } else if (clip.kind === 'text' && clip.text) {
     const isStatic = opts.staticIds?.includes(clip.id);
@@ -196,7 +199,8 @@ function drawClip(ctx: CanvasRenderingContext2D, rawClip: Clip, t: number, env: 
   ctx.translate(cx, cy);
   if (rot) ctx.rotate(rot);
   ctx.scale(clip.transform.flipH ? -1 : 1, clip.transform.flipV ? -1 : 1);
-  ctx.imageSmoothingQuality = env.opts.draft ? 'low' : 'high';
+  // A soft, reduced-size background is stretched with the cheap filter (the expensive one is invisible on a blur).
+  ctx.imageSmoothingQuality = env.opts.draft || (softLayer && !pixelFx) ? 'low' : 'high';
   if (drawable) ctx.drawImage(drawable, sx, sy, sw, sh, -w / 2, -h / 2, w, h);
   else { ctx.fillStyle = clip.color ?? '#000'; ctx.fillRect(-w / 2, -h / 2, w, h); }
   ctx.restore();

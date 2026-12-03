@@ -279,6 +279,18 @@ function drawCountdown(ctx: CanvasRenderingContext2D, s: ShapeStyle, w: number, 
  * Shape/emoji/background layer at render scale `S`. Static shapes are cached;
  * animated ones (backgrounds, countdowns) are drawn for clip-local time `local`.
  */
+/**
+ * Soft, blurry, full-frame backgrounds are painted at reduced resolution and stretched back up when drawn:
+ * it looks the same but costs far less (the Streaks background used to be most of the drawing time in long quiz exports).
+ * The layer's on-screen size is remembered here, because its pixel size is smaller than that.
+ */
+const logicalSizes = new WeakMap<HTMLCanvasElement, { w: number; h: number }>();
+export function shapeLayerSize(c: HTMLCanvasElement): { w: number; h: number } {
+  return logicalSizes.get(c) ?? { w: c.width, h: c.height };
+}
+const SOFT_SCALE = 0.35;
+const SOFT_MIN_PIXELS = 360_000; // leave small thumbnails alone
+
 export function renderShapeLayer(s: ShapeStyle, S: number, local = 0, duration = 1): HTMLCanvasElement {
   const animated = isAnimatedShape(s);
   const tKey = animated ? Math.round(local * 30) : 0;
@@ -290,8 +302,11 @@ export function renderShapeLayer(s: ShapeStyle, S: number, local = 0, duration =
   const pad = isBg ? 0 : Math.ceil((s.strokeWidth / 2 + (s.shadow ?? 0) * 1.5 + glow * 1.6 + 2) * S);
   const w = Math.max(2, Math.round(s.width * S) + pad * 2), h = Math.max(2, Math.round(s.height * S) + pad * 2);
   const c = document.createElement('canvas');
-  c.width = w; c.height = h;
+  const soft = s.type === 'streaks' && w * h >= SOFT_MIN_PIXELS ? SOFT_SCALE : 1;
+  c.width = Math.max(2, Math.round(w * soft)); c.height = Math.max(2, Math.round(h * soft));
+  if (soft !== 1) logicalSizes.set(c, { w, h });
   const ctx = c.getContext('2d')!;
+  if (soft !== 1) ctx.scale(c.width / w, c.height / h);
   if (isBg) drawBackground(ctx, s, w, h, local);
   else if (s.type === 'countdown') drawCountdown(ctx, s, w, h, pad, S, local, duration);
   else if (s.type === 'starburst') drawStarburst(ctx, s, w, h, pad, local);
