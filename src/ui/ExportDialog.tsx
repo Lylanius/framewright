@@ -6,6 +6,7 @@ import {
   autoBitrate, exportProject, ExportCancelled, RESOLUTION_PRESETS, sizeForShortSide, supportedVideoCodecs,
   type ExportFormat, type ExportProgress, type ExportResult, type ExportSettings,
 } from '../engine/exporter';
+import { QuizExportExtras } from './QuizExportExtras';
 import { canSaveExtension, saveFile } from '../platform/download';
 import { usePublish } from './publisher/pubStore';
 import { videoInfo } from './publisher/videoInfo';
@@ -185,6 +186,7 @@ export function ExportDialog() {
           {(format === 'gif' || isStill) && <img src={resultUrl} alt="Export preview" />}
           {kind === 'audio' && <audio src={resultUrl} controls style={{ width: '100%' }} />}
           <div className="mono muted" style={{ fontSize: 12, textAlign: 'center' }}>{result.filename} · {mb(result.size)} · took {formatShort(result.seconds)}{result.via === 'disk' ? ' · streamed to disk' : ''}</div>
+          {kind === 'video' && project.quiz && <QuizExportExtras meta={project.quiz} />}
           {!canSaveExtension(ext) && <div className="notice"><Icon name="info" size={16} /><div>This view can only save MP4, WebM, GIF, PNG and JPEG files. Open Framewright in its own browser tab (or the desktop build) to save .{ext} files.</div></div>}
         </div>
       )}

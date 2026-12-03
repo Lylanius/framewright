@@ -364,6 +364,20 @@ export interface Project {
   folder?: string;
   /** Made in Kids Studio: the simple editor's own settings. */
   kids?: KidsSettings;
+  /** The last quiz the Quiz maker built here (what the export screen needs for chapters and captions). */
+  quiz?: QuizMeta;
+}
+
+/** What the export screen needs to know about a quiz: its type, size, and when each round starts (project seconds). */
+export interface QuizMeta {
+  kind: string;
+  rounds: number;
+  firstRound: number;
+  /** When the quiz starts in the project, and when each round starts (seconds from the project's start). */
+  start: number;
+  roundStarts: number[];
+  /** Length of every round, in seconds (rounds can differ when the difficulty ramp is on). */
+  roundLengths: number[];
 }
 
 export interface KidsSettings {

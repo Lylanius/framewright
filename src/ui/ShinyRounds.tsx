@@ -16,17 +16,20 @@
 import { useRef, useState } from 'react';
 import { parseDex, pickDex } from '../core/pokedex';
 import { planOddRounds } from '../core/pokeTrivia';
+import { formatStat, HILO_QUESTIONS, HILO_STATS, higherOf, pickStat, type HiloStat, type HiloValues } from '../core/pokeExtras';
 import type { MarkBox } from '../core/quiz';
 import { Icon } from './components/Icon';
 import { makeDetailFiles } from './detailFakes';
 import { GenFill, type FillChoice } from './GenFill';
-import { evolutionTable, typeTable } from './pokeapi';
+import { dexEntry, evolutionTable, fetchCry, pokeInfo, species, typeTable } from './pokeapi';
 import { fetchArtwork } from './pokedexFetch';
+import { suggestFocus } from './quizFocus';
 import { makeFakes } from './shinyFakes';
 
 export { rememberUsed, usedDex } from './GenFill';
 
-export type GridKind = 'shiny' | 'odd' | 'fake' | 'detail';
+/** Every quiz type except Who's that? keeps its rounds here (four cards, two cards, or one big card). */
+export type GridKind = 'shiny' | 'odd' | 'fake' | 'detail' | 'cry' | 'dex' | 'zoomout' | 'hilo';
 
 interface KindSpec {
   /** Picture slots, always in this order. */
@@ -61,6 +64,26 @@ export const KINDS: Record<GridKind, KindSpec> = {
     note: 'Reveal note (optional), e.g. FAKE RECOLOR', genFill: true,
     help: 'Type four Pokédex numbers and tap Fetch: three come in their real shiny colours, and the “Fake” one gets a made-up recolour that isn’t its real shiny. (Or add your own pictures — a picture in the Fake slot is used as it is.)',
   },
+  cry: {
+    sources: ['Answer', 'Other 1', 'Other 2', 'Other 3'], dex: ['Answer', 'Other 1', 'Other 2', 'Other 3'], winner: 0, auto: [], answer: 'The cry is', reroll: null,
+    note: 'Name shown at the reveal', genFill: true,
+    help: 'Type four Pokédex numbers and tap Fetch: the pictures, the first one’s cry (it plays at the start of the round and again halfway through the countdown) and its name come down for you. The first is the answer; the letters are shuffled.',
+  },
+  dex: {
+    sources: ['Answer', 'Other 1', 'Other 2', 'Other 3'], dex: ['Answer', 'Other 1', 'Other 2', 'Other 3'], winner: 0, auto: [], answer: 'The entry is', reroll: null,
+    note: 'Name shown at the reveal', genFill: true,
+    help: 'Type four Pokédex numbers and tap Fetch: the first one’s Pokédex entry goes in the quote box (its name replaced by _____) and its name is the reveal note. You can edit the entry.',
+  },
+  zoomout: {
+    sources: ['Picture'], dex: ['Pokédex #'], winner: 0, auto: [], answer: 'Picture', reroll: null,
+    note: 'Name shown at the reveal', genFill: true,
+    help: 'Add a picture (or a Pokédex number and tap Fetch). It starts zoomed in on a solid part (or blocky, in Pixelate style) and clears as the countdown runs out; the name appears in a green pill.',
+  },
+  hilo: {
+    sources: ['Pokémon 1', 'Pokémon 2'], dex: ['Pokémon 1', 'Pokémon 2'], winner: 0, auto: [], answer: 'Winner', reroll: null,
+    note: '', genFill: true,
+    help: 'Type two Pokédex numbers and tap Fetch: a stat (weight, height, speed or attack) where they aren’t tied is picked, and both values show on the cards at the reveal. Change the stat below if you like.',
+  },
   detail: {
     sources: ['Real', 'Edit 1', 'Edit 2', 'Edit 3'], dex: ['Pokédex #'], winner: 0, auto: [1, 2, 3], answer: 'Real one', reroll: '🎲 New edits',
     note: 'Reveal note (optional), e.g. THE REAL ONE', genFill: true,
@@ -91,26 +114,60 @@ export interface ShinyDraft {
   /** Pokédex numbers this round's pictures came from (remembered once the video is made). */
   fetched: number[];
   busy?: boolean;
+  /** Guess the cry: the winner's cry (a local copy of the sound). */
+  audio: File | null;
+  /** Pokédex quiz: the entry in the quote box. */
+  quote: string;
+  /** Higher or lower: the stat asked about, and each source's numbers. */
+  stat: HiloStat;
+  info: (HiloValues | null)[];
+  /** Zoom-out: the solid spot the zoom starts on (0..1 of the picture). */
+  focus?: { x: number; y: number };
 }
 let seq = 1;
-export function shuffled(): number[] {
-  const a = [0, 1, 2, 3];
-  for (let i = 3; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
+export function shuffled(n = 4): number[] {
+  const a = Array.from({ length: n }, (_, i) => i);
+  for (let i = n - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
   return a;
 }
-export const blankShiny = (dex: string[] = ['', '', '', '']): ShinyDraft => ({
-  id: seq++, files: [null, null, null, null], urls: [null, null, null, null], order: shuffled(), own: [false, false, false, false],
+/** A new empty round (`count` = pictures it needs: 4 cards, 2 for higher or lower, 1 for zoom-out). */
+export const blankShiny = (dex: string[] = ['', '', '', ''], count = 4): ShinyDraft => ({
+  id: seq++, files: [null, null, null, null], urls: [null, null, null, null], order: shuffled(count), own: [false, false, false, false],
   dex: [...dex, '', '', '', ''].slice(0, 4), note: '', marks: [null, null, null, null], base: null, fetched: [],
+  audio: null, quote: '', stat: 'weight', info: [null, null],
 });
+export const blankFor = (kind: GridKind, dex?: string[]) => blankShiny(dex, KINDS[kind].sources.length);
 export const blankOdd = () => blankShiny();
 export const shinyReady = (r: ShinyDraft) => r.files.every(Boolean) && !r.busy;
 export const oddReady = shinyReady;
+/** Which of the two Pokémon wins a higher-or-lower round (the one with more of the stat; 0 until both are fetched). */
+export const hiloWinner = (r: ShinyDraft): 0 | 1 => (r.info[0] && r.info[1] ? higherOf(r.info[0][r.stat], r.info[1][r.stat]) : 0);
+/** The stat asked about, if both Pokémon are known and not tied. */
+export const hiloReady = (r: ShinyDraft): boolean => !!(r.info[0] && r.info[1] && r.info[0][r.stat] !== r.info[1][r.stat]);
+/** Is a round complete for this quiz type? */
+export function draftReady(kind: GridKind, r: ShinyDraft): boolean {
+  if (r.busy || !KINDS[kind].sources.every((_, i) => r.files[i])) return false;
+  if (kind === 'cry') return !!r.audio;
+  if (kind === 'dex') return r.quote.trim().length > 0;
+  if (kind === 'hilo') return hiloReady(r);
+  return true;
+}
 export const shinyCorrect = (r: ShinyDraft) => r.order.indexOf(1);
 export const oddCorrect = (r: ShinyDraft) => r.order.indexOf(0);
-export const gridCorrect = (kind: GridKind, r: ShinyDraft) => r.order.indexOf(KINDS[kind].winner);
+export const gridCorrect = (kind: GridKind, r: ShinyDraft) => Math.max(0, r.order.indexOf(kind === 'hilo' ? hiloWinner(r) : KINDS[kind].winner));
 /** Detail detective marks in the order shown (A–D). */
 export const gridMarks = (r: ShinyDraft) => r.order.map((src) => r.marks[src] ?? null);
 const isEmpty = (r: ShinyDraft) => !r.files.some(Boolean) && !r.dex.some((d) => d.trim());
+
+let cryPlayer: HTMLAudioElement | null = null;
+/** Play a fetched cry through the speakers (just to hear it; the export uses its own copy of the sound). */
+function playCry(f: Blob) {
+  cryPlayer?.pause();
+  const url = URL.createObjectURL(f);
+  cryPlayer = new Audio(url);
+  cryPlayer.onended = () => URL.revokeObjectURL(url);
+  void cryPlayer.play().catch(() => URL.revokeObjectURL(url));
+}
 
 /* ---------------- the rounds ---------------- */
 
@@ -146,6 +203,14 @@ export function ShinyRounds({ kind = 'shiny', rounds, setRounds, firstRound, onA
     return next;
   });
   const setBusy = (id: number, busy: boolean) => patch(id, (x) => ({ ...x, busy }));
+  /** Zoom-out: find a solid spot on the picture to start the zoom on. */
+  const focusOn = (id: number, f: File) => new Promise<void>((resolve) => {
+    const url = URL.createObjectURL(f);
+    const img = new Image();
+    img.onload = () => { patch(id, (x) => ({ ...x, focus: suggestFocus(img, 4.5) })); URL.revokeObjectURL(url); resolve(); };
+    img.onerror = () => { URL.revokeObjectURL(url); resolve(); };
+    img.src = url;
+  });
 
   /**
    * (Re)make the slots the app makes for you, keeping any you filled yourself.
@@ -185,6 +250,7 @@ export function ShinyRounds({ kind = 'shiny', rounds, setRounds, firstRound, onA
     // A new real picture means new made-for-you ones (but a picture you put in a made-for-you slot is kept).
     if ((kind === 'shiny' && src < 2) || (kind === 'detail' && src === 0)) await makeAuto(r.id, { files: { [src]: f } });
     if (kind === 'fake' && src === 0) patch(r.id, (x) => ({ ...x, base: null }));
+    if (kind === 'zoomout') void focusOn(r.id, f);
   };
 
   /** Fill pictures in from the Pokédex numbers typed for a round. */
@@ -212,6 +278,37 @@ export function ShinyRounds({ kind = 'shiny', rounds, setRounds, firstRound, onA
         const put: Record<number, File> = {};
         got.forEach((f, src) => { if (f) put[src] = f; });
         setFiles(r.id, put, true);
+      } else if (kind === 'cry' || kind === 'dex') {
+        // Four pictures; the first Pokémon is the answer — its cry (or Pokédex entry) and name come down too.
+        const answer = wanted[0];
+        if (!answer) { onError(`Type the answer’s Pokédex number (the first box) for round ${i + 1}.`); return; }
+        const got = await Promise.all(wanted.map((n) => (n ? fetchArtwork(n) : Promise.resolve(null))));
+        const put: Record<number, File> = {};
+        got.forEach((f, src) => { if (f) put[src] = f; });
+        setFiles(r.id, put, true);
+        if (kind === 'cry') {
+          const [info, sp] = await Promise.all([pokeInfo(answer), species(answer)]);
+          if (!info.cry) throw new Error(`PokéAPI has no cry for ${sp.name}.`);
+          const audio = await fetchCry(info.cry, answer);
+          patch(r.id, (x) => ({ ...x, audio, note: sp.name }));
+        } else {
+          const e = await dexEntry(answer);
+          patch(r.id, (x) => ({ ...x, quote: e.entry, note: e.name }));
+        }
+      } else if (kind === 'zoomout') {
+        const [file, sp] = await Promise.all([fetchArtwork(nums[0]), species(nums[0])]);
+        setFiles(r.id, { 0: file }, false);
+        patch(r.id, (x) => ({ ...x, note: sp.name }));
+        void focusOn(r.id, file);
+      } else if (kind === 'hilo') {
+        if (wanted.length < 2 || !wanted[0] || !wanted[1]) { onError(`Type both Pokédex numbers for round ${i + 1}.`); return; }
+        const [a, b] = wanted as number[];
+        const [files, infos] = await Promise.all([Promise.all([fetchArtwork(a), fetchArtwork(b)]), Promise.all([pokeInfo(a), pokeInfo(b)])]);
+        setFiles(r.id, { 0: files[0], 1: files[1] }, false);
+        const vals: HiloValues[] = infos.map((x) => ({ weight: x.weight, height: x.height, speed: x.speed, attack: x.attack }));
+        const stat = pickStat(vals[0], vals[1]);
+        if (!stat) { onError(`Those two are tied on every stat — try another pair for round ${i + 1}.`); return; }
+        patch(r.id, (x) => ({ ...x, info: vals, stat }));
       } else {
         // Spot the fake: real shinies for slots 1–3; the fake's Pokémon in both colours, to make a recolour from.
         const [fakeN, ...rest] = wanted;
@@ -234,7 +331,7 @@ export function ShinyRounds({ kind = 'shiny', rounds, setRounds, firstRound, onA
   /** Make rounds from Pokédex numbers (one list per round, with an optional reveal note) and fetch them all. */
   const fill = async (lists: { nums: number[]; note?: string }[]) => {
     if (!lists.length) return;
-    const fresh = lists.map(({ nums, note }) => ({ ...blankShiny(nums.map(String)), note: note ?? '' }));
+    const fresh = lists.map(({ nums, note }) => ({ ...blankFor(kind, nums.map(String)), note: note ?? '' }));
     // Replace the round(s) still empty; keep any you've started.
     setRounds((rs) => [...rs.filter((r) => !isEmpty(r)), ...fresh]);
     latest.current = [...latest.current.filter((r) => !isEmpty(r)), ...fresh];
@@ -263,7 +360,7 @@ export function ShinyRounds({ kind = 'shiny', rounds, setRounds, firstRound, onA
       await fill(lists);
       return;
     }
-    const per = kind === 'fake' ? 4 : 1;
+    const per = kind === 'fake' || kind === 'cry' || kind === 'dex' ? 4 : kind === 'hilo' ? 2 : 1;
     const nums = pickDex(c.gen, c.count * per, c.skip, c.order);
     const lists: { nums: number[]; note?: string }[] = [];
     for (let i = 0; i + per <= nums.length; i += per) lists.push({ nums: nums.slice(i, i + per), note: kind === 'fake' ? 'FAKE RECOLOR' : undefined });
@@ -288,12 +385,12 @@ export function ShinyRounds({ kind = 'shiny', rounds, setRounds, firstRound, onA
       {rounds.map((r, i) => (
         <div key={r.id} className={`quiz-round shiny-round${r.id === activeId && rounds.length > 1 ? ' previewing' : ''}`} onFocus={() => onActive(r.id)}>
           <div className="row wrap" style={{ rowGap: 4 }}><b style={{ whiteSpace: 'nowrap', flex: 'none' }}>Round {firstRound + i}</b>
-            <span className="shiny-answer" style={{ whiteSpace: 'nowrap', flex: '1 0 auto' }}>{r.files[spec.winner] && <>{spec.answer} is <b>{'ABCD'[gridCorrect(kind, r)]}</b></>}</span>
+            <span className="shiny-answer" style={{ whiteSpace: 'nowrap', flex: '1 0 auto' }}>{kind !== 'zoomout' && (kind === 'hilo' ? hiloReady(r) : r.files[spec.winner]) && <>{spec.answer} is <b>{'ABCD'[gridCorrect(kind, r)]}</b></>}</span>
             <span className="row" style={{ gap: 2, marginLeft: 'auto' }}>
               {spec.reroll && spec.auto.some((s) => !r.own[s]) && (kind === 'fake' ? r.base : kind === 'shiny' ? r.files[0] && r.files[1] : r.files[0]) && (
                 <button className="btn sm ghost" disabled={r.busy} onClick={() => { onActive(r.id); void makeAuto(r.id); }} aria-label={`${spec.reroll.replace('🎲 ', '')} for round ${i + 1}`}>{spec.reroll}</button>
               )}
-              <button className="btn sm ghost" onClick={() => { onActive(r.id); patch(r.id, (x) => ({ ...x, order: shuffled() })); }} aria-label={`Shuffle round ${i + 1}`}>Shuffle</button>
+              {kind !== 'zoomout' && <button className="btn sm ghost" onClick={() => { onActive(r.id); patch(r.id, (x) => ({ ...x, order: shuffled(spec.sources.length) })); }} aria-label={`Shuffle round ${i + 1}`}>Shuffle</button>}
               {rounds.length > 1 && <button className="icon-btn sm" onClick={() => setRounds((rs) => rs.filter((x) => x.id !== r.id))} aria-label={`Remove round ${i + 1}`}><Icon name="trash" size={13} /></button>}
             </span>
           </div>
@@ -313,7 +410,7 @@ export function ShinyRounds({ kind = 'shiny', rounds, setRounds, firstRound, onA
                   {r.urls[src] ? <img src={r.urls[src]!} alt="" />
                     : spec.auto.includes(src) ? <small>{r.busy ? 'Making…' : 'Made for you'}</small>
                       : <><Icon name="image" size={20} /><small>{r.busy ? 'Loading…' : 'Add'}</small></>}
-                  {r.urls[src] && <span className="shiny-letter">{'ABCD'[r.order.indexOf(src)]}</span>}
+                  {r.urls[src] && kind !== 'zoomout' && <span className="shiny-letter">{'ABCD'[r.order.indexOf(src)]}</span>}
                 </button>
                 <small className={src === spec.winner ? 'shiny-name real' : 'shiny-name'}>{name}</small>
                 <input ref={(el) => { if (el) inputs.current.set(`${r.id}-${src}`, el); }} type="file" accept="image/*" hidden aria-label={`Round ${i + 1} ${name.toLowerCase()} file`}
@@ -321,12 +418,32 @@ export function ShinyRounds({ kind = 'shiny', rounds, setRounds, firstRound, onA
               </div>
             ))}
           </div>
-          <input className="input" maxLength={32} value={r.note} placeholder={spec.note} aria-label={`Round ${i + 1} reveal note`}
-            onChange={(e) => { const v = e.target.value; patch(r.id, (x) => ({ ...x, note: v })); }} />
-          <small className="faint">{spec.help} The letters are shuffled; tap Shuffle for a different order.</small>
+          {kind === 'cry' && (
+            <div className="row" style={{ gap: 6 }}>
+              <button className="icon-btn sm" disabled={!r.audio} onClick={() => r.audio && playCry(r.audio)} aria-label={`Hear the cry for round ${i + 1}`}><Icon name="play" size={13} /></button>
+              <small className="faint">{r.audio ? `Cry ready (${r.audio.name})` : 'No cry yet — type the numbers and tap Fetch.'}</small>
+            </div>
+          )}
+          {kind === 'dex' && (
+            <textarea className="input" rows={3} maxLength={160} value={r.quote} placeholder="Pokédex entry (use _____ where the name would be)" aria-label={`Round ${i + 1} Pokédex entry`}
+              onChange={(e) => { const v = e.target.value; patch(r.id, (x) => ({ ...x, quote: v })); }} />
+          )}
+          {kind === 'hilo' && (
+            <div className="row wrap" style={{ gap: 8 }}>
+              <label className="row" style={{ gap: 6 }}><span className="faint">Stat</span>
+                <select className="input sm" value={r.stat} onChange={(e) => { const v = e.target.value as HiloStat; patch(r.id, (x) => ({ ...x, stat: v })); }} aria-label={`Round ${i + 1} stat`}>
+                  {HILO_STATS.map((st) => <option key={st} value={st}>{HILO_QUESTIONS[st]}</option>)}
+                </select>
+              </label>
+              {r.info[0] && r.info[1] && <small className="faint">{formatStat(r.stat, r.info[0][r.stat])} vs {formatStat(r.stat, r.info[1][r.stat])}{r.info[0][r.stat] === r.info[1][r.stat] ? ' — tied! pick another stat' : ''}</small>}
+            </div>
+          )}
+          {kind !== 'hilo' && <input className="input" maxLength={32} value={r.note} placeholder={spec.note} aria-label={`Round ${i + 1} reveal note`}
+            onChange={(e) => { const v = e.target.value; patch(r.id, (x) => ({ ...x, note: v })); }} />}
+          <small className="faint">{spec.help}{kind === 'zoomout' || kind === 'hilo' ? '' : ' The letters are shuffled; tap Shuffle for a different order.'}</small>
         </div>
       ))}
-      <button className="btn" onClick={() => setRounds((rs) => [...rs, blankShiny()])}><Icon name="plus" size={14} />Add a round</button>
+      <button className="btn" onClick={() => setRounds((rs) => [...rs, blankFor(kind)])}><Icon name="plus" size={14} />Add a round</button>
     </div>
   );
 }

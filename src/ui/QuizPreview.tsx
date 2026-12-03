@@ -30,10 +30,10 @@ function standIn(colour = '#7ec8ff'): HTMLCanvasElement {
   return c;
 }
 
-export interface PreviewRound { url: string | null; answers: string[]; correct: number; focus?: { x: number; y: number }; zoom?: number }
+export interface PreviewRound { url: string | null; answers: string[]; correct: number; focus?: { x: number; y: number }; zoom?: number; note?: string }
 
 /** Spot the shiny: the four pictures in the order shown (null = not chosen yet) and which is the real one. */
-export interface PreviewShiny { urls: (string | null)[]; correct: number; note?: string; marks?: (MarkBox | null)[] }
+export interface PreviewShiny { urls: (string | null)[]; correct: number; note?: string; marks?: (MarkBox | null)[]; quote?: string; question?: string; values?: string[] }
 const SHINY_STANDINS = ['#7ec8ff', '#ffb347', '#c58bff', '#7be08a'];
 type Pic = CanvasImageSource & { width: number; height: number };
 const sizeOf = (p: Pic) => ({ width: (p as HTMLImageElement).naturalWidth || p.width, height: (p as HTMLImageElement).naturalHeight || p.height });
@@ -83,14 +83,14 @@ export function QuizPreview({ settings, opts, round, roundNumber, shiny }: {
     };
     const base = createProject('Quiz preview', settings);
     if (shiny) {
-      const variants: MediaItem[] = four.map((f, i) => ({ ...picture, id: `${PIC_ID}${i}`, fingerprint: `${PIC_ID}${i}`, ...sizeOf(f) }));
-      return buildQuiz({ ...base, media: variants }, [{ picture: variants[0], answers: [], correct: shiny.correct, variants, note: shiny.note, marks: shiny.marks }], { ...opts, firstRound: roundNumber, sounds: {} }).project;
+      const variants: MediaItem[] = four.slice(0, shiny.urls.length).map((f, i) => ({ ...picture, id: `${PIC_ID}${i}`, fingerprint: `${PIC_ID}${i}`, ...sizeOf(f) }));
+      return buildQuiz({ ...base, media: variants }, [{ picture: variants[0], answers: [], correct: shiny.correct, variants, note: shiny.note, marks: shiny.marks, quote: shiny.quote, question: shiny.question, values: shiny.values }], { ...opts, firstRound: roundNumber, sounds: {} }).project;
     }
     const filled = round.answers.map((a, i) => a.trim() || (i < 2 ? `Answer ${'ABCD'[i]}` : '')).filter(Boolean);
     const correctText = round.answers[round.correct]?.trim() || `Answer ${'ABCD'[round.correct]}`;
     const p0 = { ...base, media: [picture] };
-    return buildQuiz(p0, [{ picture, answers: filled, correct: Math.max(0, filled.indexOf(correctText)), focus: round.url ? round.focus : { x: 0.72, y: 0.18 }, zoom: round.url ? round.zoom : undefined }], { ...opts, firstRound: roundNumber, sounds: {} }).project;
-  }, [settings, opts, round.answers, round.correct, round.focus, round.zoom, round.url, pic, roundNumber, four, shiny?.correct, shiny?.note, JSON.stringify(shiny?.marks ?? null), !!shiny]);
+    return buildQuiz(p0, [{ picture, answers: filled, correct: Math.max(0, filled.indexOf(correctText)), focus: round.url ? round.focus : { x: 0.72, y: 0.18 }, zoom: round.url ? round.zoom : undefined, note: round.note }], { ...opts, firstRound: roundNumber, sounds: {} }).project;
+  }, [settings, opts, round.answers, round.correct, round.focus, round.zoom, round.url, round.note, pic, roundNumber, four, shiny?.correct, shiny?.note, shiny?.quote, shiny?.question, JSON.stringify(shiny?.values ?? null), JSON.stringify(shiny?.marks ?? null), !!shiny]);
 
   const scale = (settings.height >= settings.width ? PREVIEW_W : 300) / settings.width;
   const W = Math.round(settings.width * scale), H = Math.round(settings.height * scale);

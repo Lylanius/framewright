@@ -6,7 +6,7 @@
  * Also keeps the list of Pokémon already used in videos, per quiz style, so
  * "Skip ones I've already used" carries on from the last video.
  */
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { dexRange, GENERATIONS } from '../core/pokedex';
 import type { QuizKind } from '../core/quiz';
 import { prefs } from '../storage/db';
@@ -29,6 +29,32 @@ export function forgetUsed(kind: QuizKind): void {
   delete all[kind];
   prefs.set(KEY, all);
 }
+/** Every quiz style's used Pokémon, as text you can keep somewhere safe. */
+export function usedBackup(): string {
+  return JSON.stringify({ framewrightUsed: 1, used: prefs.get<Used>(KEY, {}) });
+}
+/** Merge a backup (from usedBackup) back in. Returns how many Pokémon numbers it held, or null if it isn't a backup. */
+export function restoreUsed(text: string): number | null {
+  try {
+    const data = JSON.parse(text) as { framewrightUsed?: number; used?: Used };
+    if (!data || data.framewrightUsed !== 1 || typeof data.used !== 'object' || !data.used) return null;
+    const all = prefs.get<Used>(KEY, {});
+    let n = 0;
+    for (const [k, list] of Object.entries(data.used)) {
+      if (!Array.isArray(list)) continue;
+      const nums = list.filter((x): x is number => Number.isInteger(x) && x >= 1 && x <= 2000);
+      n += nums.length;
+      const key = k as QuizKind;
+      all[key] = [...new Set([...(all[key] ?? []), ...nums])].sort((a, b) => a - b);
+    }
+    prefs.set(KEY, all);
+    return n;
+  } catch { return null; }
+}
+/** Ask the browser to keep this device's saved data (so it isn't cleared when space runs low). Safe to call often. */
+export function keepStorage(): void {
+  try { void navigator.storage?.persist?.(); } catch { /* not available */ }
+}
 
 export interface FillChoice {
   gen: number;
@@ -39,12 +65,16 @@ export interface FillChoice {
 }
 
 /** Pokémon each round uses, for the "left" count. */
-const PER: Record<QuizKind, number> = { guess: 1, shiny: 1, detail: 1, fake: 4, odd: 4 };
+const PER: Record<QuizKind, number> = { guess: 1, shiny: 1, detail: 1, fake: 4, odd: 4, cry: 4, dex: 4, zoomout: 1, hilo: 2 };
 const HINT: Partial<Record<QuizKind, string>> = {
   guess: 'Each round: the official picture, its name as the answer, and three other names from the same generation.',
   odd: 'Each round has one clear answer: three that share an exact typing (or evolve the same way), and one that doesn’t. The reveal note says the rule.',
   fake: 'Each round: three real shinies and one made-up recolour, with “FAKE RECOLOR” as the reveal note.',
   detail: 'Each round: the real picture and three copies with one small mistake each.',
+  cry: 'Each round: four pictures, with the first one’s cry (from PokéAPI) playing at the start and again halfway through the countdown. Its name is the reveal note.',
+  zoomout: 'Each round: one picture that starts zoomed in (or blocky) and clears as the timer runs out, then its name.',
+  hilo: 'Each round: two Pokémon and a stat where they aren’t tied (weight, height, speed or attack). Both values show at the reveal.',
+  dex: 'Each round: four pictures and the first one’s Pokédex entry (under about 130 characters, its name replaced by _____).',
 };
 
 export function GenFill({ kind, onFill, busy }: { kind: QuizKind; onFill: (c: FillChoice) => void; busy: boolean }) {
@@ -53,6 +83,10 @@ export function GenFill({ kind, onFill, busy }: { kind: QuizKind; onFill: (c: Fi
   const [order, setOrder] = useState<'random' | 'dex'>('random');
   const [skip, setSkip] = useState(true);
   const [used, setUsed] = useState(() => usedDex(kind));
+  const [backup, setBackup] = useState(false);
+  const [pasted, setPasted] = useState('');
+  const [note, setNote] = useState('');
+  useEffect(() => { keepStorage(); }, []);
   const per = PER[kind];
   const skipSet = new Set(skip ? used : []);
   const left = dexRange(gen).filter((n) => !skipSet.has(n)).length;
@@ -82,7 +116,24 @@ export function GenFill({ kind, onFill, busy }: { kind: QuizKind; onFill: (c: Fi
         <input type="checkbox" checked={skip} onChange={() => setSkip(!skip)} aria-label="Skip Pokémon I've already used" />
         <span>Skip ones I’ve already used <small className="faint">({used.length} used · {left} left{gen ? ` in Gen ${gen}` : ''})</small></span>
         {used.length > 0 && <button className="btn sm ghost" onClick={() => { forgetUsed(kind); setUsed([]); }}>Reset</button>}
+        <button className="btn sm ghost" onClick={() => { setBackup(!backup); setNote(''); }} aria-expanded={backup}>Backup</button>
       </label>
+      {backup && (
+        <div className="gen-backup">
+          <small className="faint">Your used-Pokémon lists (every quiz style) are saved on this device and survive closing or refreshing. To keep a safe copy, copy this text somewhere; to bring it back, paste it below.</small>
+          <textarea className="input sm" readOnly rows={2} value={usedBackup()} onFocus={(e) => e.target.select()} aria-label="Used Pokémon backup" />
+          <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+            <button className="btn sm" onClick={() => { void navigator.clipboard?.writeText(usedBackup()).then(() => setNote('Copied.'), () => setNote('Couldn’t copy — select the text and copy it.')); }}>Copy backup</button>
+            <input className="input sm grow" value={pasted} onChange={(e) => setPasted(e.target.value)} placeholder="Paste a backup here" aria-label="Paste a used Pokémon backup" />
+            <button className="btn sm" disabled={!pasted.trim()} onClick={() => {
+              const n = restoreUsed(pasted.trim());
+              if (n === null) setNote('That doesn’t look like a Framewright backup.');
+              else { setUsed(usedDex(kind)); setPasted(''); setNote(`Restored ${n} Pokémon.`); }
+            }}>Restore</button>
+          </div>
+          {note && <small role="status">{note}</small>}
+        </div>
+      )}
       {HINT[kind] && <small className="faint">{HINT[kind]}</small>}
       <button className="btn sm primary" disabled={busy || left < per} onClick={fill}>
         <Icon name="download" size={13} />{busy ? 'Filling…' : left < per ? 'None left — reset or pick another gen' : `Fill ${count} round${count === 1 ? '' : 's'}`}

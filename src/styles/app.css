@@ -760,3 +760,11 @@ canvas.curves { width: 100%; max-width: 240px; aspect-ratio: 1; border-radius: 6
 .gen-fill-row .input { width: 100%; min-width: 0; }
 .gen-fill label span { font-size: 12px; }
 @media (max-width: 520px) { .gen-fill-row { grid-template-columns: 1fr 1fr; } .gen-fill-row select:first-child { grid-column: 1 / -1; } }
+
+/* Quiz maker: creator extras, used-Pokémon backup, export copy boxes */
+.quiz-growth { display: flex; flex-direction: column; gap: 8px; padding: 8px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+.gen-backup { display: flex; flex-direction: column; gap: 6px; }
+.gen-backup textarea { font-family: var(--mono, monospace); font-size: 11px; }
+.export-extras { display: flex; flex-direction: column; gap: 12px; margin-top: 4px; }
+.export-copy { display: flex; flex-direction: column; gap: 6px; text-align: left; }
+.export-copy textarea { width: 100%; font-size: 12.5px; resize: vertical; }

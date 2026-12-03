@@ -110,6 +110,14 @@ export function parseProject(json: string): Project {
     markers: Array.isArray(raw.markers) ? raw.markers : [],
     magnetic: !!raw.magnetic,
     folder: raw.folder,
+    ...(raw.quiz && typeof raw.quiz === 'object' && Array.isArray(raw.quiz.roundStarts) && Array.isArray(raw.quiz.roundLengths) ? { quiz: {
+      kind: String(raw.quiz.kind ?? 'guess'),
+      rounds: num(raw.quiz.rounds, raw.quiz.roundStarts.length),
+      firstRound: num(raw.quiz.firstRound, 1),
+      start: num(raw.quiz.start, 0),
+      roundStarts: raw.quiz.roundStarts.map((n) => num(n, 0)),
+      roundLengths: raw.quiz.roundLengths.map((n) => num(n, 0)),
+    } } : {}),
     ...(raw.kids && typeof raw.kids === 'object' ? { kids: {
       joins: typeof raw.kids.joins === 'string' ? raw.kids.joins : null,
       music: raw.kids.music && typeof raw.kids.music.mediaId === 'string' ? { mediaId: raw.kids.music.mediaId, volume: num(raw.kids.music.volume, 0.5) } : null,

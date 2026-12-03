@@ -18,6 +18,7 @@
 import { prefs } from '../storage/db';
 import { idFromUrl, methodsFromChain, type EvoChain, type MethodTable, type TypeTable } from '../core/pokeTrivia';
 import { DexError } from './pokedexFetch';
+import { pickEntry } from '../core/pokeExtras';
 
 export { idFromUrl };
 
@@ -154,4 +155,59 @@ export function species(id: number): Promise<SpeciesInfo> {
   speciesMem.set(id, p);
   p.catch(() => speciesMem.delete(id));
   return p;
+}
+
+/* ---------------- stats and cries (/pokemon/{id}) ---------------- */
+
+export interface PokeInfo { id: number; weight: number; height: number; speed: number; attack: number; cry: string | null }
+interface PokemonResponse {
+  id: number; weight: number; height: number;
+  stats: { base_stat: number; stat: { name: string } }[];
+  cries?: { latest?: string | null; legacy?: string | null };
+}
+const INFO_KEY = 'pokeInfo';
+const infoMem = new Map<number, Promise<PokeInfo>>();
+type SavedInfo = Record<string, [number, number, number, number, string]>; // id → [weight, height, speed, attack, cry]
+
+/** Weight, height, speed, attack and the cry's address for one Pokémon (kept on this device once fetched). */
+export function pokeInfo(id: number): Promise<PokeInfo> {
+  const hit = infoMem.get(id);
+  if (hit) return hit;
+  const saved = prefs.get<SavedInfo>(INFO_KEY, {})[id];
+  const p: Promise<PokeInfo> = saved
+    ? Promise.resolve({ id, weight: saved[0], height: saved[1], speed: saved[2], attack: saved[3], cry: saved[4] || null })
+    : getJson<PokemonResponse>(`pokemon/${id}`).then((r) => {
+      const stat = (n: string) => r.stats.find((x) => x.stat.name === n)?.base_stat ?? 0;
+      const info: PokeInfo = { id, weight: r.weight, height: r.height, speed: stat('speed'), attack: stat('attack'), cry: r.cries?.legacy || r.cries?.latest || null };
+      const all = prefs.get<SavedInfo>(INFO_KEY, {});
+      all[id] = [info.weight, info.height, info.speed, info.attack, info.cry ?? ''];
+      prefs.set(INFO_KEY, all);
+      return info;
+    });
+  infoMem.set(id, p);
+  p.catch(() => infoMem.delete(id));
+  return p;
+}
+
+/**
+ * Download a cry as a local file. Going through a Blob (and never an <audio src> from another site)
+ * is what keeps the export from failing: the sound is decoded from this device's copy.
+ */
+export async function fetchCry(url: string, id: number): Promise<File> {
+  let res: Response;
+  try { res = await fetch(url, { mode: 'cors', credentials: 'omit', referrerPolicy: 'no-referrer' }); } catch { throw new DexError('Couldn’t download the cry. Check you’re online and try again.'); }
+  if (!res.ok) throw new DexError(`The cry for Pokédex #${id} wasn’t available (error ${res.status}).`);
+  const blob = await res.blob();
+  const ext = /\.(ogg|mp3|wav|m4a)(\?|$)/i.exec(url)?.[1]?.toLowerCase() ?? 'ogg';
+  const type = blob.type && blob.type !== 'application/octet-stream' ? blob.type : ext === 'mp3' ? 'audio/mpeg' : ext === 'wav' ? 'audio/wav' : ext === 'm4a' ? 'audio/mp4' : 'audio/ogg';
+  return new File([blob], `cry-${id}.${ext}`, { type });
+}
+
+/** The Pokémon's English name and one short Pokédex entry with its name hidden (from /pokemon-species/{id}). */
+export async function dexEntry(id: number): Promise<{ name: string; entry: string }> {
+  const r = await getJson<SpeciesResponse & { flavor_text_entries: { flavor_text: string; language: { name: string } }[] }>(`pokemon-species/${id}`);
+  const info = speciesFrom(r);
+  const entry = pickEntry(r.flavor_text_entries.filter((f) => f.language.name === 'en').map((f) => f.flavor_text), info.name);
+  if (!entry) throw new DexError(`PokéAPI has no English Pokédex entry for #${id}.`);
+  return { name: info.name, entry };
 }

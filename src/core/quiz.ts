@@ -8,7 +8,7 @@ import { createClipFromMedia, createShapeClip, createTextClip, createTrack, defa
 import { createEffect } from './effects';
 import { createMask } from './masks';
 import { addUnderlayClip, createTrackAbove, projectDuration } from './timeline';
-import type { Clip, ClipMotion, MediaItem, Project, ShapeStyle, TextStyle, Track } from './types';
+import type { Clip, ClipMotion, MediaItem, Project, QuizMeta, ShapeStyle, TextStyle, Track } from './types';
 
 export type HideMode = 'zoom' | 'silhouette' | 'blur' | 'pixelate' | 'none';
 
@@ -29,6 +29,14 @@ export interface QuizRound {
   marks?: (MarkBox | null)[];
   /** 'zoom' mode: this round's own zoom (overrides the quiz-wide setting). */
   zoom?: number;
+  /** Guess the cry: the Pokémon's cry, played near the start of the round and again halfway through the countdown. */
+  audio?: MediaItem;
+  /** Pokédex quiz: the entry shown in the quote box (the Pokémon's name already replaced by _____). */
+  quote?: string;
+  /** Higher or lower: the question banner for this round, e.g. "WHO IS HEAVIER?". */
+  question?: string;
+  /** Higher or lower: the stat shown on each card at the reveal, in the order the cards are shown, e.g. "45.0 kg". */
+  values?: string[];
 }
 
 /** A spot on a picture, as fractions of its width and height. */
@@ -38,9 +46,16 @@ export interface MarkBox { x: number; y: number; w: number; h: number }
  * 'shiny' = spot the real shiny, 'odd' = odd one out, 'fake' = spot the fake shiny (three real
  * shinies and one fan recolour), 'detail' = detail detective (the real one among three with a mistake).
  */
-export type QuizKind = 'guess' | 'shiny' | 'odd' | 'fake' | 'detail';
-/** Quiz types laid out as four picture cards. */
-export const isGridKind = (k?: QuizKind) => !!k && k !== 'guess';
+export type QuizKind = 'guess' | 'shiny' | 'odd' | 'fake' | 'detail' | 'cry' | 'zoomout' | 'hilo' | 'dex';
+/**
+ * Quiz types laid out as four picture cards (A–D). 'cry' = guess the cry (the answer is heard),
+ * 'dex' = Pokédex entry quiz (a quote box above the cards).
+ */
+export const isGridKind = (k?: QuizKind) => !!k && ['shiny', 'odd', 'fake', 'detail', 'cry', 'dex'].includes(k);
+/** Higher or lower: two big cards, one stat. */
+export const isVersusKind = (k?: QuizKind) => k === 'hilo';
+/** Zoom-out / pixel reveal: one big card that sharpens over the countdown. */
+export const isSingleKind = (k?: QuizKind) => k === 'zoomout';
 
 export interface QuizOptions {
   title: string;
@@ -67,6 +82,14 @@ export interface QuizOptions {
   bgColour: string;
   accent: string; // title / letters colour
   countdown: 'bar' | 'ring' | 'none';
+  /** Add a 5-second "What was your score?" end card after the last round (room left at the sides for YouTube's end-screen elements). */
+  endScreen?: boolean;
+  /** Small credit near the bottom edge of every frame, at 35% opacity. Empty = none. */
+  watermark?: string;
+  /** Long quizzes (15+ rounds): thinking time shrinks across the thirds of the video (+1 s, normal, −1 s) with an EASY / MEDIUM / HARD label. */
+  ramp?: boolean;
+  /** Zoom-out quiz: start zoomed in and pull back, or start blocky and sharpen. */
+  zoomStyle?: 'zoom' | 'pixel';
   /** Answer buttons: text and button size (1 = normal, up to 1.6). */
   answerSize: number;
   /** 2×2 grid, or one answer per row (wider buttons for long answers). */
@@ -78,18 +101,24 @@ export const DEFAULT_QUIZ: Omit<QuizOptions, 'sounds'> = {
   title: "WHO'S THAT\nPOKÉMON?", firstRound: 1, showRound: true, thinkSeconds: 5, revealSeconds: 3,
   hide: 'zoom', zoom: 3.5, background: 'streaks', bgColour: '#e3141f', accent: '#ffd23f', countdown: 'bar', answerSize: 1, answerLayout: 'grid',
   burst: true, intro: true, introSeconds: 2.5, introSound: 'boom', introSub: 'round', introText: '',
+  endScreen: false, watermark: '@WhoDatMon', ramp: false, zoomStyle: 'zoom',
 };
 
 export const SHINY_TITLE = 'SPOT THE\nREAL SHINY!';
 export const ODD_TITLE = 'ODD ONE OUT!';
 export const FAKE_TITLE = 'SPOT THE\nFAKE SHINY!';
 export const DETAIL_TITLE = 'DETAIL\nDETECTIVE!';
+export const CRY_TITLE = 'GUESS THE CRY!';
+export const ZOOMOUT_TITLE = 'ZOOM OUT QUIZ!';
+export const HILO_TITLE = 'HIGHER OR LOWER!';
+export const DEX_TITLE = 'POKÉDEX QUIZ!';
 /** The default title for each quiz type. */
 export const QUIZ_TITLES: Record<QuizKind, string> = {
   guess: "WHO'S THAT\nPOKÉMON?", shiny: SHINY_TITLE, odd: ODD_TITLE, fake: FAKE_TITLE, detail: DETAIL_TITLE,
+  cry: CRY_TITLE, zoomout: ZOOMOUT_TITLE, hilo: HILO_TITLE, dex: DEX_TITLE,
 };
 /** A short question under the title, where the title alone doesn't say what to look for. */
-export const QUIZ_HINTS: Partial<Record<QuizKind, string>> = { fake: 'One of these is a fan recolour', detail: 'Only one is drawn right' };
+export const QUIZ_HINTS: Partial<Record<QuizKind, string>> = { fake: 'One of these is a fan recolour', detail: 'Only one is drawn right', cry: 'Who makes this sound?', dex: 'Whose entry is this?' };
 export const SHINY_GREEN = '#00E676';
 const LETTERS = ['A)', 'B)', 'C)', 'D)'];
 /** Archivo Black capital widths, per 100 px of font size (measured), for sizing labels without a canvas. */
@@ -133,9 +162,10 @@ const STING_HIT = 0.38;
  * (x, y from the centre as fractions of the frame; sizes in pixels).
  * Tall and square videos get a 2 × 2 grid, wide ones four in a row.
  */
-export function shinyLayout(W: number, H: number): { tile: number; tiles: { x: number; y: number }[]; buttons: { x: number; y: number }[]; btnWidth: number } {
+export function shinyLayout(W: number, H: number, dex = false): { tile: number; tiles: { x: number; y: number }[]; buttons: { x: number; y: number }[]; btnWidth: number } {
   const cols = W > H * 1.2 ? 4 : 2, rows = 4 / cols;
-  const top = -0.265, bottom = 0.215, gap = Math.min(W, H) * 0.035;
+  // The Pokédex quiz makes room for its quote box: the cards start lower.
+  const top = dex ? (cols === 4 ? -0.15 : -0.1) : -0.265, bottom = dex && cols === 2 ? 0.245 : 0.215, gap = Math.min(W, H) * 0.035;
   const tile = Math.floor(Math.min((W * 0.92 - gap * (cols - 1)) / cols, (H * (bottom - top) - gap * (rows - 1)) / rows));
   const cy = (top + bottom) / 2;
   const tiles = Array.from({ length: 4 }, (_, i) => ({
@@ -144,10 +174,29 @@ export function shinyLayout(W: number, H: number): { tile: number; tiles: { x: n
   }));
   const btnWidth = Math.min(0.2, (tile * cols + gap * (cols - 1)) / W / 4 - 0.02);
   const span = cols === 4 ? (tile + gap) / W : 0.23;
-  const buttons = Array.from({ length: 4 }, (_, i) => ({ x: (i - 1.5) * span, y: 0.3 }));
+  const buttons = Array.from({ length: 4 }, (_, i) => ({ x: (i - 1.5) * span, y: dex && cols === 2 ? 0.318 : 0.3 }));
   return { tile, tiles, buttons, btnWidth };
 }
 const INTRO = 1;
+
+/** Where the Pokédex quiz's quote box sits (centre, as a fraction of the height). */
+export const QUOTE_Y = -0.19;
+
+/**
+ * Higher or lower: two big cards, side by side on wide videos and one above the other on tall ones.
+ * Positions are fractions from the centre; `tile` is the card size in pixels.
+ */
+export function versusLayout(W: number, H: number): { tile: number; tiles: { x: number; y: number }[]; wide: boolean; countdownY: number } {
+  const wide = W > H * 1.2;
+  if (wide) {
+    const gap = W * 0.03;
+    const tile = Math.floor(Math.min((W * 0.92 - gap) / 2, H * 0.52));
+    return { tile, wide, countdownY: 0.43, tiles: [-1, 1].map((d) => ({ x: (d * (tile + gap)) / 2 / W, y: 0.04 })) };
+  }
+  const tile = Math.floor(Math.min(W * 0.56, H * 0.29)), th = tile / H;
+  const y1 = -0.22 + th / 2;
+  return { tile, wide, countdownY: 0.445, tiles: [{ x: 0, y: y1 }, { x: 0, y: y1 + th + 0.03 }] };
+}
 
 const motion = (m: Partial<ClipMotion>): ClipMotion => ({ in: 'pop', out: 'none', loop: 'none', duration: 0.35, speed: 1, ...m });
 
@@ -223,14 +272,74 @@ export function roundLength(o: Pick<QuizOptions, 'thinkSeconds' | 'revealSeconds
   return INTRO + o.thinkSeconds + o.revealSeconds;
 }
 
+/** Quizzes this long get "HALFWAY!" and "FINAL ROUND!" badges. */
+export const MILESTONE_MIN_ROUNDS = 10;
+/** Quizzes this long can ramp up the difficulty. */
+export const RAMP_MIN_ROUNDS = 15;
+/** Length of the end card. */
+export const END_SCREEN_SECONDS = 5;
+export type Tier = 'EASY' | 'MEDIUM' | 'HARD';
+
+/** Is the difficulty ramp actually in use (switched on, and enough rounds)? */
+export const rampOn = (o: Pick<QuizOptions, 'ramp'>, rounds: number): boolean => !!o.ramp && rounds >= RAMP_MIN_ROUNDS;
+
+/** Where a round sits in the quiz: seconds after the first round starts, how long it thinks, how long it lasts. */
+export interface RoundPlan { at: number; think: number; len: number; tier?: Tier }
+
+/**
+ * When each round starts and how long it thinks. Normally every round is the same;
+ * with the ramp, the first third thinks 1 s longer (EASY), the middle third the chosen
+ * time (MEDIUM) and the last third 1 s less (HARD, never under 2 s).
+ */
+export function roundPlan(o: Pick<QuizOptions, 'thinkSeconds' | 'revealSeconds' | 'ramp'>, n: number): RoundPlan[] {
+  const ramp = rampOn(o, n);
+  const plan: RoundPlan[] = [];
+  let at = 0;
+  for (let k = 0; k < n; k++) {
+    const tier: Tier | undefined = ramp ? (k < n / 3 ? 'EASY' : k < (2 * n) / 3 ? 'MEDIUM' : 'HARD') : undefined;
+    const think = tier === 'EASY' ? o.thinkSeconds + 1 : tier === 'HARD' ? Math.max(2, o.thinkSeconds - 1) : o.thinkSeconds;
+    const len = INTRO + think + o.revealSeconds;
+    plan.push({ at, think, len, tier });
+    at += len;
+  }
+  return plan;
+}
+
+/** Index of the "HALFWAY!" round, or -1 (quizzes under 10 rounds have no milestones). */
+export const halfwayRound = (n: number): number => (n >= MILESTONE_MIN_ROUNDS ? Math.ceil(n / 2) - 1 : -1);
+
+export const endScreenLength = (o: Pick<QuizOptions, 'endScreen'>, rounds: number): number => (rounds && o.endScreen ? END_SCREEN_SECONDS : 0);
+
 /** Length of the opening title card (0 when switched off). */
 export function introLength(o: Pick<QuizOptions, 'intro' | 'introSeconds'>): number {
   return o.intro ? Math.max(0.5, o.introSeconds) : 0;
 }
 
 /** Whole quiz: intro + every round. */
-export function quizLength(o: Pick<QuizOptions, 'thinkSeconds' | 'revealSeconds' | 'intro' | 'introSeconds'>, rounds: number): number {
-  return rounds ? introLength(o) + roundLength(o) * rounds : 0;
+export function quizLength(o: Pick<QuizOptions, 'thinkSeconds' | 'revealSeconds' | 'intro' | 'introSeconds' | 'endScreen' | 'ramp'>, rounds: number): number {
+  if (!rounds) return 0;
+  const plan = roundPlan(o, rounds);
+  const last = plan[plan.length - 1];
+  return introLength(o) + last.at + last.len + endScreenLength(o, rounds);
+}
+
+/** "m:ss" for YouTube chapters ("h:mm:ss" from an hour). */
+export function chapterTime(sec: number): string {
+  const t = Math.max(0, Math.floor(sec + 1e-6));
+  const h = Math.floor(t / 3600), m = Math.floor((t % 3600) / 60), s = t % 60;
+  return h ? `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}` : `${m}:${String(s).padStart(2, '0')}`;
+}
+
+/**
+ * YouTube chapter lines for a quiz: "0:00 Intro" (YouTube needs the first chapter at 0:00,
+ * so it's added when the first round doesn't start there), then "0:09 Round 2" and so on.
+ * Times are relative to the video's start. `gaps` = chapters shorter than YouTube's 10-second minimum.
+ */
+export function quizChapters(meta: Pick<QuizMeta, 'firstRound' | 'roundStarts' | 'roundLengths'>): { lines: string[]; tooShort: boolean } {
+  const lines: string[] = [];
+  if (meta.roundStarts.length && meta.roundStarts[0] > 0.01) lines.push('0:00 Intro');
+  meta.roundStarts.forEach((t, k) => lines.push(`${chapterTime(t)} Round ${meta.firstRound + k}`));
+  return { lines, tooShort: meta.roundLengths.some((l) => l < 10) };
 }
 
 function burstStyle(p: Project, size: number): ShapeStyle {
@@ -244,6 +353,20 @@ export function introSubtitle(o: Pick<QuizOptions, 'introSub' | 'introText' | 'f
   return rounds > 1 ? `Rounds ${o.firstRound}–${o.firstRound + rounds - 1}` : `Round ${o.firstRound}`;
 }
 
+/** The Pokédex quiz's quote box: dark text on a white card, easy to read at a glance. */
+export function quoteStyle(quote: string, W: number): Partial<TextStyle> {
+  return {
+    content: quote.replace(/\s+/g, ' ').trim(), fontFamily: 'Figtree', fontWeight: 800, fontSize: Math.round(W * 0.036), color: '#1b2a57', lineHeight: 1.18, align: 'center',
+    background: '#ffffff', backgroundBorder: '#1b2a57', backgroundBorderWidth: 5, backgroundPadding: Math.round(W * 0.026), backgroundRadius: 26, backgroundBlock: true,
+    boxWidth: 0.84, shadowColor: 'rgba(0,0,0,0.3)', shadowOffsetY: 6,
+  };
+}
+
+/** A bold green pill for a name or a value at a reveal. Always one line; the letters shrink to fit. */
+export function greenPillStyle(label: string, tile: number, W: number, cardX = 0, scale = 1): Partial<TextStyle> {
+  return { ...revealNoteStyle(label, tile * scale, W, cardX), background: SHINY_GREEN, backgroundBorder: '#ffffff', color: '#ffffff' };
+}
+
 /**
  * Add quiz rounds to the end of a project. Returns the new project and the
  * time range the rounds occupy.
@@ -251,10 +374,12 @@ export function introSubtitle(o: Pick<QuizOptions, 'introSub' | 'introText' | 'f
 export function buildQuiz(p: Project, rounds: QuizRound[], o: QuizOptions): { project: Project; start: number; end: number } {
   const { width: W } = p.settings;
   const start0 = projectDuration(p);
-  const len = roundLength(o);
+  const plan = roundPlan(o, rounds.length);
   const intro = introLength(o);
   const total = quizLength(o, rounds.length);
   const roundsStart = start0 + intro;
+  const lastPlan = plan[plan.length - 1];
+  const roundsEnd = roundsStart + (lastPlan ? lastPlan.at + lastPlan.len : 0);
   let q = p;
 
   // Background for the whole quiz, underneath everything.
@@ -265,11 +390,38 @@ export function buildQuiz(p: Project, rounds: QuizRound[], o: QuizOptions): { pr
 
   // Tracks, back to front (clips on one track can't overlap, so each layer gets its own).
   const names = ['Quiz burst', 'Quiz picture', 'Quiz ring', 'Answer A', 'Answer B', 'Answer C', 'Answer D', 'Right answer', 'Quiz round', 'Quiz title', 'Quiz countdown', 'Intro burst', 'Intro title', 'Intro subtitle',
-    'Card A', 'Card B', 'Card C', 'Card D', 'Picture A', 'Picture B', 'Picture C', 'Picture D', 'Letter A', 'Letter B', 'Letter C', 'Letter D', 'Winner glow', 'Shiny sparkles', 'Reveal note', 'Spot 1', 'Spot 2', 'Spot 3', 'Spot 4'];
-  const T = { burst: 0, picture: 1, ring: 2, answer: 3, right: 7, round: 8, title: 9, countdown: 10, introBurst: 11, introTitle: 12, introSub: 13, card: 14, variant: 18, letter: 22, glow: 26, sparkles: 27, note: 28, mark: 29 };
+    'Card A', 'Card B', 'Card C', 'Card D', 'Picture A', 'Picture B', 'Picture C', 'Picture D', 'Letter A', 'Letter B', 'Letter C', 'Letter D', 'Winner glow', 'Shiny sparkles', 'Reveal note', 'Spot 1', 'Spot 2', 'Spot 3', 'Spot 4',
+    'Milestone badge', 'Tier badge', 'Quote', 'Value A', 'Value B', 'End card', 'End card title', 'End card line', 'Watermark'];
+  const T = { burst: 0, picture: 1, ring: 2, answer: 3, right: 7, round: 8, title: 9, countdown: 10, introBurst: 11, introTitle: 12, introSub: 13, card: 14, variant: 18, letter: 22, glow: 26, sparkles: 27, note: 28, mark: 29, milestone: 33, tier: 34, quote: 35, value: 36, endPanel: 38, endTitle: 39, endLine: 40, watermark: 41 };
   const tracks: Track[] = names.map((n) => createTrack('visual', n));
   const put = (i: number, c: Clip) => { tracks[i].clips.push(c); };
-  const audio: Clip[] = [], swoosh: Clip[] = [], voice: Clip[] = [];
+  // The round counter ("Round 7 · …"), with pills beside it: HALFWAY! / FINAL ROUND! on long quizzes (right)
+  // and the difficulty tier when the ramp is on (left). The counter's letters shrink a little to leave room.
+  const counterRow = (k: number, s: number, len: number, y: number, content: string, style: Partial<TextStyle>, at: number, m: Partial<ClipMotion>) => {
+    const n = rounds.length, tier = plan[k]?.tier;
+    const mile = n >= MILESTONE_MIN_ROUNDS ? (k === n - 1 ? 'FINAL ROUND!' : k === halfwayRound(n) ? 'HALFWAY!' : '') : '';
+    const bf = Math.round(W * 0.03), gap = W * 0.025;
+    const bw = (t: string) => capsWidth(t, bf) * 1.08 + bf * 1.1;
+    const reserve = Math.max(tier ? bw(tier) : 0, mile ? bw(mile) : 0);
+    const base = style.fontSize ?? Math.round(W * 0.036);
+    const fs = content && reserve ? Math.max(Math.round(W * 0.024), Math.min(base, Math.floor((W * 0.94 - 2 * (reserve + gap)) / Math.max(1, capsWidth(content, 1) * 0.85)))) : base;
+    if (content) put(T.round, text(at, s + len - at, y, 0, { ...style, content, fontSize: fs }, m));
+    const cw = content ? capsWidth(content, fs) * 0.85 : 0;
+    const pill = (track: number, label: string, side: number, bg: string, color: string) => {
+      const w = bw(label);
+      const c = text(at, s + len - at, y, side * ((cw / 2 + gap + w / 2) / W), {
+        content: label, fontFamily: 'Archivo Black', fontSize: bf, color, uppercase: true, background: bg, backgroundBorder: '#ffffff', backgroundBorderWidth: 4,
+        backgroundPadding: Math.round(bf * 0.34), backgroundRadius: 999, backgroundBlock: true, singleLine: true, boxWidth: (capsWidth(label, bf) * 1.08) / W, align: 'center',
+        shadowColor: 'rgba(0,0,0,0.3)', shadowOffsetY: 4,
+      }, { in: 'pop', duration: 0.3 });
+      c.name = label;
+      put(track, c);
+    };
+    const TIER_COLOURS: Record<Tier, [string, string]> = { EASY: [SHINY_GREEN, '#0b2a14'], MEDIUM: ['#ffb300', '#3a2600'], HARD: ['#e53935', '#ffffff'] };
+    if (tier) pill(T.tier, tier, -1, TIER_COLOURS[tier][0], TIER_COLOURS[tier][1]);
+    if (mile) pill(T.milestone, mile, 1, o.accent, '#1b2a57');
+  };
+  const audio: Clip[] = [], swoosh: Clip[] = [], voice: Clip[] = [], cries: Clip[] = [];
   const snd = (m: MediaItem | undefined, at: number, list = audio) => { if (m) { const c = createClipFromMedia(m, at); c.name = m.name; list.push(c); } };
   const titleStyle: Partial<TextStyle> = { content: o.title, fontFamily: 'Archivo Black', fontSize: Math.round(W * 0.098), color: o.accent, strokeColor: '#1f4fb8', strokeWidth: 9, uppercase: true, lineHeight: 1.02, shadowColor: 'rgba(0,0,0,0.35)', shadowOffsetY: 8 };
   // Intro → round 1 crossfade, and how long the title takes to slam in. Both shrink for very short intros (down to 0.5 s).
@@ -277,7 +429,7 @@ export function buildQuiz(p: Project, rounds: QuizRound[], o: QuizOptions): { pr
   const SLAM = Math.min(0.6, Math.max(0.25, intro * 0.6));
 
   // Spot the shiny and odd one out share the four-card layout.
-  const shiny = isGridKind(o.kind);
+  const shiny = isGridKind(o.kind), versus = isVersusKind(o.kind), single = isSingleKind(o.kind);
   // Intro: the title slams in over a starburst, holds, then crossfades into round 1.
   if (intro) {
     // Cover: phones and apps use a video's very first frame as its thumbnail, so when the
@@ -324,8 +476,8 @@ export function buildQuiz(p: Project, rounds: QuizRound[], o: QuizOptions): { pr
     }
   }
   // Starburst behind the picture for every round.
-  if (o.burst && rounds.length && !shiny) {
-    const b = createShapeClip(burstStyle(q, W * 0.98), roundsStart, len * rounds.length);
+  if (o.burst && rounds.length && !shiny && !versus && !single) {
+    const b = createShapeClip(burstStyle(q, W * 0.98), roundsStart, roundsEnd - roundsStart);
     b.transform = { ...b.transform, y: -0.02 };
     b.motion = motion({ in: intro ? 'fade' : 'zoom', duration: intro ? FADE : 0.35 });
     put(T.burst, b);
@@ -337,8 +489,8 @@ export function buildQuiz(p: Project, rounds: QuizRound[], o: QuizOptions): { pr
   // (Without an intro there's no need: round 1 is already fully on screen from the first frame.)
   const shinyCover = shiny && intro && start0 < 1e-6 ? 1 / p.settings.fps : 0;
   if (shiny) rounds.forEach((r, k) => {
-    const s = roundsStart + k * len, thinkEnd = s + INTRO + o.thinkSeconds, H = p.settings.height;
-    const L = shinyLayout(W, H), navy = '#1b2a57';
+    const s = roundsStart + plan[k].at, len = plan[k].len, think = plan[k].think, thinkEnd = s + INTRO + think, H = p.settings.height;
+    const L = shinyLayout(W, H, o.kind === 'dex'), navy = '#1b2a57';
     const firstIn: Partial<ClipMotion> = intro ? { in: 'fade', duration: FADE } : { in: 'slam', duration: 0.7 };
     const shinyTitle = { ...titleStyle, fontSize: Math.round(W * 0.085) };
     // "Round 3", plus the question where the title doesn't say it ("Only one is drawn right").
@@ -358,6 +510,7 @@ export function buildQuiz(p: Project, rounds: QuizRound[], o: QuizOptions): { pr
       const still: Partial<ClipMotion> = { in: 'none' };
       const named = (c: Clip, n: string) => { c.name = n; return c; };
       put(T.title, named(text(start0, shinyCover, -0.37, 0, shinyTitle, still), 'Cover title'));
+      if (o.kind === 'dex' && r.quote) put(T.quote, named(text(start0, shinyCover, QUOTE_Y, 0, quoteStyle(r.quote, W), still), 'Cover quote'));
       if (roundText) put(T.round, named(text(start0, shinyCover, -0.298, 0, roundStyle, still), 'Cover round'));
       variants.forEach((m, i) => {
         const { x, y } = L.tiles[i];
@@ -378,7 +531,8 @@ export function buildQuiz(p: Project, rounds: QuizRound[], o: QuizOptions): { pr
     }
     put(T.title, text(s, len, -0.37, 0, shinyTitle, appear(k === 0 ? firstIn : { in: 'pop', duration: 0.35 })));
     const rs = instant ? s : s + 0.15;
-    if (roundText) put(T.round, text(rs, s + len - rs, -0.298, 0, roundStyle, appear({ in: 'fade' })));
+    counterRow(k, s, len, -0.298, roundText, roundStyle, rs, appear({ in: 'fade' }));
+    if (o.kind === 'dex' && r.quote) put(T.quote, text(rs, s + len - rs, QUOTE_Y, 0, quoteStyle(r.quote, W), appear({ in: 'fade' })));
     // At the reveal the three wrong ones fade back so the winner stands out.
     // (Detail detective fades them less, so the circled mistakes can still be seen.)
     const faded = o.kind === 'detail' ? 0.6 : 0.3;
@@ -447,23 +601,166 @@ export function buildQuiz(p: Project, rounds: QuizRound[], o: QuizOptions): { pr
     if (o.countdown !== 'none') {
       const cd = createShapeClip(o.countdown === 'bar'
         ? { ...defaultShape('countdown'), countStyle: 'bar', width: W * 0.74, height: 36, radius: 18, fill: 'rgba(0,0,0,0.35)', stroke: o.accent }
-        : { ...defaultShape('countdown'), width: W * 0.16, height: W * 0.16, stroke: o.accent }, s + INTRO, o.thinkSeconds);
+        : { ...defaultShape('countdown'), width: W * 0.16, height: W * 0.16, stroke: o.accent }, s + INTRO, think);
       cd.transform = { ...cd.transform, y: o.countdown === 'bar' ? 0.385 : 0.4 };
       cd.motion = motion({ in: 'fade', out: 'fade', duration: 0.2 });
       put(T.countdown, cd);
     }
     snd(o.sounds.whoosh, s, swoosh);
-    for (let i = 0; i < Math.floor(o.thinkSeconds); i++) snd(i % 2 && o.sounds.tock ? o.sounds.tock : o.sounds.tick, s + INTRO + i);
+    for (let i = 0; i < Math.floor(think); i++) snd(i % 2 && o.sounds.tock ? o.sounds.tock : o.sounds.tick, s + INTRO + i);
     snd(o.kind === 'shiny' ? o.sounds.sparkle ?? o.sounds.ding : o.sounds.ding, thinkEnd);
+    // Guess the cry: the cry plays near the start of the round, and once more halfway through the countdown.
+    if (r.audio) {
+      const again = s + INTRO + think / 2, first = s + 0.45;
+      const c1 = createClipFromMedia(r.audio, first);
+      c1.name = `Cry ${o.firstRound + k}`;
+      c1.duration = Math.min(c1.duration, again - first - 0.05);
+      const c2 = createClipFromMedia(r.audio, again);
+      c2.name = `Cry ${o.firstRound + k} again`;
+      c2.duration = Math.min(c2.duration, s + len - again);
+      cries.push(c1, c2);
+    }
   });
 
-  if (!shiny) rounds.forEach((r, k) => {
-    const s = roundsStart + k * len;
-    const thinkEnd = s + INTRO + o.thinkSeconds;
+  // Higher or lower: two big cards, one stat; the winner glows green and both values are shown.
+  if (versus) rounds.forEach((r, k) => {
+    const s = roundsStart + plan[k].at, len = plan[k].len, think = plan[k].think, thinkEnd = s + INTRO + think, H = p.settings.height;
+    const L = versusLayout(W, H), navy = '#1b2a57';
+    const firstIn: Partial<ClipMotion> = intro ? { in: 'fade', duration: FADE } : { in: 'slam', duration: 0.7 };
+    const variants = (r.variants ?? []).slice(0, 2);
+    const bs = Math.round(W * (L.wide ? 0.04 : 0.062));
+    const banner: Partial<TextStyle> = {
+      content: (r.question ?? o.title).replace(/\s+/g, ' ').trim(), fontFamily: 'Archivo Black', fontSize: bs, color: navy, uppercase: true, background: o.accent, backgroundBorder: navy, backgroundBorderWidth: 6,
+      backgroundPadding: Math.round(bs * 0.4), backgroundRadius: 44, backgroundBlock: true, singleLine: true, boxWidth: 0.82, align: 'center', shadowColor: 'rgba(0,0,0,0.35)', shadowOffsetY: 7,
+    };
+    put(T.title, text(s, len, L.wide ? -0.4 : -0.355, 0, banner, k === 0 ? firstIn : { in: 'pop', duration: 0.35 }));
+    counterRow(k, s, len, L.wide ? -0.3 : -0.285, o.showRound ? `Round ${o.firstRound + k}` : '', { fontFamily: 'Archivo Black', fontSize: Math.round(W * (L.wide ? 0.02 : 0.04)), color: '#ffffff', strokeColor: '#1f4fb8', strokeWidth: 5 }, s + 0.15, { in: 'fade' });
+    const cardStyle: ShapeStyle = { ...defaultShape('rect'), width: L.tile, height: L.tile, radius: L.tile * 0.1, fill: '#ffffff', fill2: '#dfeaff', stroke: navy, strokeWidth: 8, shadow: 12 };
+    const faded = 0.3;
+    const dim = (c: Clip, wrong: boolean) => { if (wrong) c.keyframes = { ...c.keyframes, opacity: [{ t: 0, v: 1, ease: 'hold' }, { t: thinkEnd - c.start, v: 1, ease: 'easeOut' }, { t: thinkEnd - c.start + 0.4, v: faded, ease: 'linear' }] }; return c; };
+    variants.forEach((m, i) => {
+      const { x, y } = L.tiles[i], wrong = i !== r.correct, at = s + 0.25 + i * 0.12;
+      const card = createShapeClip(cardStyle, at, s + len - at);
+      card.name = `Card ${'AB'[i]}`;
+      card.transform = { ...card.transform, x, y };
+      card.motion = motion({ in: 'pop' });
+      put(T.card + i, dim(card, wrong));
+      const pic = createClipFromMedia(m, at + 0.08);
+      pic.duration = s + len - pic.start;
+      pic.fit = 'contain';
+      pic.transform = { ...pic.transform, x, y, scale: pictureScale(q, m, L.tile * 0.8) };
+      pic.motion = motion({ in: 'pop' });
+      put(T.variant + i, dim(pic, wrong));
+      const ba = at + 0.12;
+      const bx = x - (L.tile * 0.36) / W, by = y - (L.tile * 0.36) / H;
+      const badge = text(ba, s + len - ba, by, bx, { content: 'AB'[i], fontFamily: 'Archivo Black', fontSize: Math.round(L.tile * 0.16), color: navy, background: o.accent, backgroundBorder: navy, backgroundBorderWidth: 6, backgroundPadding: Math.round(L.tile * 0.04), backgroundRadius: Math.round(L.tile * 0.06), backgroundFull: true, boxWidth: (L.tile * 0.13) / W, align: 'center' }, { in: 'pop' });
+      put(T.letter + i, dim(badge, wrong));
+      if (!wrong) {
+        const glow = createShapeClip({ ...defaultShape('rect'), width: L.tile, height: L.tile, radius: L.tile * 0.1, fill: 'transparent', stroke: SHINY_GREEN, strokeWidth: 16, glow: 34, glowColor: SHINY_GREEN }, thinkEnd, s + len - thinkEnd);
+        glow.name = 'Winner glow';
+        glow.transform = { ...glow.transform, x, y };
+        glow.motion = motion({ in: 'pop', loop: 'pulse', speed: 0.8 });
+        put(T.glow, glow);
+      }
+      // Both values at the reveal: green for the winner, navy for the other (neither fades).
+      const value = (r.values?.[i] ?? '').trim();
+      if (value) {
+        const at2 = thinkEnd + 0.15 + (wrong ? 0.12 : 0);
+        const st = wrong ? revealNoteStyle(value, L.tile, W, x) : greenPillStyle(value, L.tile, W, x);
+        const lab = text(at2, s + len - at2, y + (L.tile * 0.5) / H, x, { ...st, fontSize: Math.round((st.fontSize ?? 20) * 1.25), uppercase: false }, { in: 'pop', duration: 0.35 });
+        lab.name = `Value ${'AB'[i]}`;
+        put(T.value + i, lab);
+      }
+    });
+    if (o.countdown !== 'none') {
+      const cd = createShapeClip(o.countdown === 'bar'
+        ? { ...defaultShape('countdown'), countStyle: 'bar', width: W * 0.74, height: 36, radius: 18, fill: 'rgba(0,0,0,0.35)', stroke: o.accent }
+        : { ...defaultShape('countdown'), width: W * 0.16, height: W * 0.16, stroke: o.accent }, s + INTRO, think);
+      cd.transform = { ...cd.transform, y: L.countdownY };
+      cd.motion = motion({ in: 'fade', out: 'fade', duration: 0.2 });
+      put(T.countdown, cd);
+    }
+    snd(o.sounds.whoosh, s, swoosh);
+    for (let i = 0; i < Math.floor(think); i++) snd(i % 2 && o.sounds.tock ? o.sounds.tock : o.sounds.tick, s + INTRO + i);
+    snd(o.sounds.ding, thinkEnd);
+  });
+
+  // Zoom-out / pixel reveal: one big card that sharpens over the whole countdown, then the name in a green pill.
+  if (single) rounds.forEach((r, k) => {
+    const s = roundsStart + plan[k].at, len = plan[k].len, think = plan[k].think, thinkEnd = s + INTRO + think, H = p.settings.height;
+    const wide = W > H * 1.2, navy = '#1b2a57';
+    const box = Math.floor(wide ? Math.min(H * 0.58, W * 0.45) : W * 0.78), cy = wide ? 0.03 : 0;
+    const firstIn: Partial<ClipMotion> = intro ? { in: 'fade', duration: FADE } : { in: 'slam', duration: 0.7 };
+    put(T.title, text(s, len, -0.345, 0, titleStyle, k === 0 ? firstIn : { in: 'pop', duration: 0.35 }));
+    counterRow(k, s, len, -0.255, o.showRound ? `Round ${o.firstRound + k}` : '', { fontFamily: 'Archivo Black', fontSize: Math.round(W * 0.04), color: o.accent, strokeColor: '#1f4fb8', strokeWidth: 5 }, s + 0.15, { in: 'fade' });
+    const card = createShapeClip({ ...defaultShape('rect'), width: box, height: box, radius: box * 0.07, fill: '#ffffff', fill2: '#dfeaff', stroke: navy, strokeWidth: 9, shadow: 14 }, s + 0.2, len - 0.2);
+    card.name = 'Card';
+    card.transform = { ...card.transform, y: cy };
+    card.motion = motion({ in: 'pop' });
+    put(T.card, card);
+    const m = r.picture;
+    const full = pictureScale(q, m, box * 0.86);
+    const picStart = s + 0.35, dur = thinkEnd - picStart;
+    const pic = createClipFromMedia(m, picStart);
+    pic.duration = dur;
+    pic.fit = 'contain';
+    pic.name = o.zoomStyle === 'pixel' ? 'Pixel reveal' : 'Zoom out';
+    pic.transform = { ...pic.transform, y: cy, scale: full };
+    pic.motion = motion({ in: 'pop' });
+    if (o.zoomStyle === 'pixel') {
+      // Heavily blocky at first, sharpening smoothly until the timer runs out.
+      const fx = createEffect('pixelate', { size: 72 });
+      pic.effects = [fx];
+      pic.keyframes = { [`fx.${fx.id}.size`]: [{ t: 0, v: 72, ease: 'hold' }, { t: 0.4, v: 72, ease: 'easeIn' }, { t: dur, v: 2, ease: 'linear' }] };
+    } else {
+      // Starts ~4.5× in on a solid part of the picture, pulls back to the whole picture as the timer runs out.
+      const crop = zoomCrop(m, r.focus ?? { x: 0.5, y: 0.5 }, ZOOMOUT_START);
+      // A square crop is fitted to the frame's short side at scale 1, so this scale makes it fill the card.
+      const close = (box * 0.86) / Math.min(W, H);
+      const ramp = (from: number, to: number) => [{ t: 0, v: from, ease: 'hold' as const }, { t: 0.4, v: from, ease: 'easeInOut' as const }, { t: dur, v: to, ease: 'linear' as const }];
+      pic.transform = { ...pic.transform, scale: close, crop };
+      pic.keyframes = { scale: ramp(close, full), 'crop.left': ramp(crop.left, 0), 'crop.top': ramp(crop.top, 0), 'crop.right': ramp(crop.right, 0), 'crop.bottom': ramp(crop.bottom, 0) };
+    }
+    put(T.variant, pic); // above the card
+    // From the reveal: the whole picture, perfectly clear.
+    const clear = createClipFromMedia(m, thinkEnd);
+    clear.duration = s + len - thinkEnd;
+    clear.fit = 'contain';
+    clear.name = 'Clear picture';
+    clear.transform = { ...clear.transform, y: cy, scale: full };
+    put(T.variant, clear);
+    const glow = createShapeClip({ ...defaultShape('rect'), width: box, height: box, radius: box * 0.07, fill: 'transparent', stroke: SHINY_GREEN, strokeWidth: 16, glow: 34, glowColor: SHINY_GREEN }, thinkEnd, s + len - thinkEnd);
+    glow.name = 'Winner glow';
+    glow.transform = { ...glow.transform, y: cy };
+    glow.motion = motion({ in: 'pop', loop: 'pulse', speed: 0.8 });
+    put(T.glow, glow);
+    const name = (r.note ?? '').trim();
+    if (name) {
+      const at = thinkEnd + 0.1;
+      const label = text(at, s + len - at, cy + (box * 0.5) / H + 0.055, 0, greenPillStyle(name, box, W, 0, 1.3), { in: 'pop', duration: 0.35 });
+      label.name = 'Name';
+      put(T.note, label);
+    }
+    if (o.countdown !== 'none') {
+      const cd = createShapeClip(o.countdown === 'bar'
+        ? { ...defaultShape('countdown'), countStyle: 'bar', width: W * 0.74, height: 36, radius: 18, fill: 'rgba(0,0,0,0.35)', stroke: o.accent }
+        : { ...defaultShape('countdown'), width: W * 0.16, height: W * 0.16, stroke: o.accent }, s + INTRO, think);
+      cd.transform = { ...cd.transform, y: wide ? 0.43 : 0.445 };
+      cd.motion = motion({ in: 'fade', out: 'fade', duration: 0.2 });
+      put(T.countdown, cd);
+    }
+    snd(o.sounds.whoosh, s, swoosh);
+    for (let i = 0; i < Math.floor(think); i++) snd(i % 2 && o.sounds.tock ? o.sounds.tock : o.sounds.tick, s + INTRO + i);
+    snd(o.sounds.ding, thinkEnd);
+  });
+
+  if (!shiny && !versus && !single) rounds.forEach((r, k) => {
+    const s = roundsStart + plan[k].at, len = plan[k].len, think = plan[k].think;
+    const thinkEnd = s + INTRO + think;
     // Titles
     const firstIn: Partial<ClipMotion> = intro ? { in: 'fade', duration: FADE } : { in: 'slam', duration: 0.7 };
     put(T.title, text(s, len, -0.345, 0, titleStyle, k === 0 ? firstIn : { in: 'pop', duration: 0.35 }));
-    if (o.showRound) put(T.round, text(s + 0.15, len - 0.15, -0.255, 0, { content: `Round ${o.firstRound + k}`, fontFamily: 'Archivo Black', fontSize: Math.round(W * 0.04), color: o.accent, strokeColor: '#1f4fb8', strokeWidth: 5 }, { in: 'fade' }));
+    counterRow(k, s, len, -0.255, o.showRound ? `Round ${o.firstRound + k}` : '', { fontFamily: 'Archivo Black', fontSize: Math.round(W * 0.04), color: o.accent, strokeColor: '#1f4fb8', strokeWidth: 5 }, s + 0.15, { in: 'fade' });
     // Ring + picture
     const ring = createShapeClip({ ...defaultShape('ellipse'), width: W * 0.6, height: W * 0.6, fill: 'rgba(255,255,255,0.08)', stroke: '#ffffff', strokeWidth: 10, glow: 36, glowColor: '#9fdcff' }, s + 0.2, len - 0.2);
     ring.transform = { ...ring.transform, y: -0.02 };
@@ -504,7 +801,7 @@ export function buildQuiz(p: Project, rounds: QuizRound[], o: QuizOptions): { pr
     if (o.countdown !== 'none') {
       const cd = createShapeClip(o.countdown === 'bar'
         ? { ...defaultShape('countdown'), countStyle: 'bar', width: W * 0.74, height: 36, radius: 18, fill: 'rgba(0,0,0,0.35)', stroke: o.accent }
-        : { ...defaultShape('countdown'), width: W * 0.2, height: W * 0.2, stroke: o.accent }, s + INTRO, o.thinkSeconds);
+        : { ...defaultShape('countdown'), width: W * 0.2, height: W * 0.2, stroke: o.accent }, s + INTRO, think);
       cd.transform = { ...cd.transform, y: o.countdown === 'bar' ? 0.445 : 0.435 };
       cd.motion = motion({ in: 'fade', out: 'fade', duration: 0.2 });
       put(T.countdown, cd);
@@ -512,20 +809,56 @@ export function buildQuiz(p: Project, rounds: QuizRound[], o: QuizOptions): { pr
     // Sounds
     snd(o.sounds.whoosh, s, swoosh);
     // Tick-tock (alternating) once a second while you think.
-    for (let i = 0; i < Math.floor(o.thinkSeconds); i++) snd(i % 2 && o.sounds.tock ? o.sounds.tock : o.sounds.tick, s + INTRO + i);
+    for (let i = 0; i < Math.floor(think); i++) snd(i % 2 && o.sounds.tock ? o.sounds.tock : o.sounds.tick, s + INTRO + i);
     snd(o.sounds.ding, thinkEnd);
   });
+
+  // End card: "WHAT WAS YOUR SCORE?" in a panel in the middle, so the left and right stay clear for
+  // YouTube's end-screen video and subscribe elements (the panel is only as wide as the middle 40% on wide videos).
+  const endLen = endScreenLength(o, rounds.length);
+  if (endLen) {
+    const Hh = p.settings.height, wide = W > Hh * 1.2;
+    const panelW = wide ? W * 0.4 : W * 0.86, panelH = wide ? Hh * 0.5 : Hh * 0.28, inner = panelW * 0.86;
+    const panel = createShapeClip({ ...defaultShape('rect'), width: panelW, height: panelH, radius: 44, fill: 'rgba(27,42,87,0.9)', stroke: '#ffffff', strokeWidth: 8, shadow: 14 }, roundsEnd, endLen);
+    panel.name = 'End card';
+    panel.motion = motion({ in: 'pop', duration: 0.4 });
+    put(T.endPanel, panel);
+    const bigSize = Math.floor(Math.min((inner * 0.96) / capsWidth('YOUR SCORE?', 1), panelH * 0.21));
+    const head = text(roundsEnd + 0.1, endLen - 0.1, -(panelH * 0.16) / Hh, 0, {
+      content: 'WHAT WAS\nYOUR SCORE?', fontFamily: 'Archivo Black', fontSize: bigSize, color: '#ffffff', uppercase: true, lineHeight: 1.04, align: 'center',
+      strokeColor: '#1f4fb8', strokeWidth: Math.round(bigSize * 0.09), boxWidth: inner / W, shadowColor: 'rgba(0,0,0,0.35)', shadowOffsetY: 6,
+    }, { in: 'pop', duration: 0.35 });
+    head.name = 'End card title';
+    put(T.endTitle, head);
+    const lineSize = Math.floor(Math.min(bigSize * 0.8, (inner * 0.96) / (capsWidth('COMMENT BELOW', 1) + 1.1)));
+    const line = text(roundsEnd + 0.35, endLen - 0.35, (panelH * 0.3) / Hh, 0, {
+      content: 'COMMENT BELOW 👇', fontFamily: 'Archivo Black', fontSize: lineSize, color: o.accent, uppercase: true, align: 'center', singleLine: true,
+      strokeColor: '#1b2a57', strokeWidth: Math.round(lineSize * 0.1), boxWidth: inner / W,
+    }, { in: 'pop', duration: 0.35 });
+    line.name = 'End card line';
+    put(T.endLine, line);
+  }
+  // Channel credit near the bottom edge of every frame, so reposts still say where they came from.
+  const mark = (o.watermark ?? '').trim();
+  if (mark && total) {
+    const Hh = p.settings.height, fs = Math.round(Math.min(W, Hh) * 0.03);
+    const wm = text(start0, total, 0.5 - (fs * 1.1 + Hh * 0.014) / Hh, 0, { content: mark, fontFamily: 'Archivo Black', fontSize: fs, color: '#ffffff', strokeWidth: 0, align: 'center', singleLine: true, boxWidth: 0.8 });
+    wm.name = 'Channel watermark';
+    wm.transform = { ...wm.transform, opacity: 0.35 };
+    put(T.watermark, wm);
+  }
 
   // Stack the quiz tracks above the main track (front-most last in the list → top).
   for (const t of tracks) if (t.clips.length) q = createTrackAbove(q, t);
   // Sound effects on their own audio track.
-  for (const [name, list] of [['Quiz sounds', audio], ['Quiz whooshes', swoosh], ['Intro voice', voice]] as const) {
+  for (const [name, list] of [['Quiz sounds', audio], ['Quiz whooshes', swoosh], ['Intro voice', voice], ['Pokémon cries', cries]] as const) {
     if (!list.length) continue;
     const at = createTrack('audio', name);
     at.clips = list.slice().sort((a, b) => a.start - b.start);
     q = { ...q, tracks: [...q.tracks, at] };
   }
-  return { project: q, start: start0, end: start0 + total };
+  const meta: QuizMeta = { kind: o.kind ?? 'guess', rounds: rounds.length, firstRound: o.firstRound, start: start0, roundStarts: plan.map((x) => roundsStart + x.at), roundLengths: plan.map((x) => x.len) };
+  return { project: { ...q, quiz: meta }, start: start0, end: start0 + total };
 }
 
 /** Square crop (fractions of the picture) around `focus`, `zoom` times closer than the whole picture. */
@@ -539,6 +872,7 @@ export function zoomCrop(m: Pick<MediaItem, 'width' | 'height'>, focus: { x: num
 }
 
 const ZOOM_OUT = 0.6; // seconds for the reveal zoom-out
+const ZOOMOUT_START = 4.5; // the zoom-out quiz starts this far in
 
 /**
  * "Zoom" hide: the question shows a close-up of one part of the picture in a
@@ -601,6 +935,7 @@ export const THUMB_H = 1080;
 /** The green pill under the round count: what kind of quiz this is. */
 export const THUMB_LABELS: Record<QuizKind, string> = {
   guess: "WHO'S THAT?", shiny: 'REAL VS FAKE', fake: 'REAL VS FAKE', odd: 'ODD ONE OUT', detail: 'DETAIL DETECTIVE',
+  cry: 'GUESS THE CRY', zoomout: 'ZOOM OUT QUIZ', hilo: 'HIGHER OR LOWER', dex: 'POKÉDEX QUIZ',
 };
 
 /** "30 ROUNDS" (or "1 ROUND"). */

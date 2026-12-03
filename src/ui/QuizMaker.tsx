@@ -1,6 +1,7 @@
 /** Quiz maker dialog: questions in → finished quiz rounds on the timeline. */
 import { useEffect, useRef, useState } from 'react';
-import { buildQuiz, DEFAULT_QUIZ, isGridKind, QUIZ_TITLES, quizLength, type HideMode, type QuizKind, type QuizOptions, type QuizRound } from '../core/quiz';
+import { buildQuiz, DEFAULT_QUIZ, isGridKind, MILESTONE_MIN_ROUNDS, QUIZ_TITLES, quizLength, RAMP_MIN_ROUNDS, type HideMode, type QuizKind, type QuizOptions, type QuizRound } from '../core/quiz';
+import { formatStat, HILO_QUESTIONS } from '../core/pokeExtras';
 import { SFX, sfxFile } from '../core/sfx';
 import { formatShort } from '../core/time';
 import type { MediaItem } from '../core/types';
@@ -8,7 +9,7 @@ import { Dialog, PropRow, Seg } from './components/Controls';
 import { Icon } from './components/Icon';
 import { QuizPreview } from './QuizPreview';
 import { suggestFocus } from './quizFocus';
-import { blankShiny, gridCorrect, gridMarks, shinyReady, ShinyRounds, type GridKind, type ShinyDraft } from './ShinyRounds';
+import { blankFor, draftReady, gridCorrect, gridMarks, KINDS, ShinyRounds, type GridKind, type ShinyDraft } from './ShinyRounds';
 import { GenFill, rememberUsed, type FillChoice } from './GenFill';
 import { dexRange, pickDex } from '../core/pokedex';
 import { genOf, pickDistractors, type TypeTable } from '../core/pokeTrivia';
@@ -68,10 +69,14 @@ const playSfx = (id: string) => { const d = SFX.find((x) => x.id === id); if (d)
 
 export function QuizMaker({ onClose }: { onClose: () => void }) {
   const { importFiles, apply, toast } = useApp();
-  const [opts, setOpts] = useState({ ...DEFAULT_QUIZ, kind: 'guess' as QuizKind, sounds: true });
-  // The four-picture quizzes (spot the shiny, odd one out, spot the fake, detail detective) each keep their own rounds.
-  const [allGrid, setAllGrid] = useState<Record<GridKind, ShinyDraft[]>>(() => ({ shiny: [blankShiny()], odd: [blankShiny()], fake: [blankShiny()], detail: [blankShiny()] }));
-  const isShiny = isGridKind(opts.kind);
+  // The end card is on for wide (YouTube) videos and off for tall ones, so Shorts loop cleanly.
+  const [opts, setOpts] = useState(() => {
+    const st = useApp.getState().project?.settings;
+    return { ...DEFAULT_QUIZ, kind: 'guess' as QuizKind, sounds: true, endScreen: !!st && st.width > st.height * 1.2 };
+  });
+  // Every quiz type except Who's that? keeps its own rounds.
+  const [allGrid, setAllGrid] = useState<Record<GridKind, ShinyDraft[]>>(() => Object.fromEntries((Object.keys(KINDS) as GridKind[]).map((k) => [k, [blankFor(k)]])) as Record<GridKind, ShinyDraft[]>);
+  const isShiny = opts.kind !== 'guess';
   const gridKind: GridKind = isShiny ? opts.kind as GridKind : 'shiny';
   const gridRounds = allGrid[gridKind];
   const setGridRounds = (fn: (rs: ShinyDraft[]) => ShinyDraft[]) => setAllGrid((a) => ({ ...a, [gridKind]: fn(a[gridKind]) }));
@@ -146,7 +151,7 @@ export function QuizMaker({ onClose }: { onClose: () => void }) {
   const shownIndex = Math.max(0, rounds.findIndex((r) => r.id === active));
   const shown = rounds[shownIndex] ?? rounds[0];
   const ready = rounds.filter((r) => r.file && !r.busy && r.answers.filter((a) => a.trim()).length >= 2);
-  const shinyOk = gridRounds.filter(shinyReady);
+  const shinyOk = gridRounds.filter((r) => draftReady(gridKind, r));
   const readyCount = isShiny ? shinyOk.length : ready.length;
   const shinyShownIndex = Math.max(0, gridRounds.findIndex((r) => r.id === active));
   const shinyShown = gridRounds[shinyShownIndex] ?? gridRounds[0];
@@ -163,6 +168,10 @@ export function QuizMaker({ onClose }: { onClose: () => void }) {
         odd: 'Each round needs four pictures: the odd one out and three that match.',
         fake: 'Each round needs four pictures: three real shinies and the fake.',
         detail: 'Each round needs the real picture (the three with mistakes are made from it).',
+        cry: 'Each round needs four pictures and the answer’s cry — type four Pokédex numbers and tap Fetch.',
+        zoomout: 'Each round needs a picture.',
+        hilo: 'Each round needs two pictures and a stat where they aren’t tied — type two Pokédex numbers and tap Fetch.',
+        dex: 'Each round needs four pictures and a Pokédex entry — type four Pokédex numbers and tap Fetch.',
       };
       toast(need[opts.kind]);
       return;
@@ -175,21 +184,31 @@ export function QuizMaker({ onClose }: { onClose: () => void }) {
       // Four-picture quizzes: four pictures a round, imported in the order they're shown (A–D).
       const shinyIds: (string | undefined)[][] = [];
       if (isShiny) for (const r of shinyOk) { const ids: (string | undefined)[] = []; for (const src of r.order) ids.push((await importFiles([r.files[src]!]))[0]); shinyIds.push(ids); }
+      // Guess the cry: each winner's cry becomes a local sound, mixed into the video's audio like any other clip.
+      const cryIds: (string | undefined)[] = [];
+      if (gridKind === 'cry') for (const r of shinyOk) cryIds.push((await importFiles([r.audio!]))[0]);
       const sfxIds: (string | undefined)[] = [];
       const introId = opts.intro && opts.introSound !== 'none' ? opts.introSound : null;
       if (opts.sounds) for (const id of ['tick', 'tock', opts.kind === 'shiny' ? 'sparkle' : 'ding', 'whoosh', ...(introId ? [introId] : [])]) sfxIds.push((await importFiles([sfxFile(SFX.find((x) => x.id === id)!)]))[0]);
       const voiceId = opts.intro && voice ? (await importFiles([voice]))[0] : undefined;
       const media = useApp.getState().project!.media;
       const byId = (id?: string) => media.find((m) => m.id === id) as MediaItem | undefined;
+      let missedCry = 0;
       const qr: QuizRound[] = isShiny ? shinyOk.map((r, i) => {
         const variants = shinyIds[i].map((id) => byId(id)).filter(Boolean) as MediaItem[];
-        return { picture: variants[0], answers: [], correct: gridCorrect(gridKind, r), variants, note: r.note.trim() || undefined, marks: gridKind === 'detail' ? gridMarks(r) : undefined };
-      }).filter((r) => r.variants!.length === 4) : ready.map((r, i) => {
+        const round: QuizRound = { picture: variants[0], answers: [], correct: gridCorrect(gridKind, r), variants, note: r.note.trim() || undefined, marks: gridKind === 'detail' ? gridMarks(r) : undefined };
+        if (gridKind === 'cry') { round.audio = byId(cryIds[i]); if (!round.audio) missedCry++; }
+        if (gridKind === 'dex') round.quote = r.quote.trim();
+        if (gridKind === 'zoomout') { round.focus = r.focus; round.variants = undefined; }
+        if (gridKind === 'hilo') { round.question = HILO_QUESTIONS[r.stat]; round.values = r.order.map((src) => formatStat(r.stat, r.info[src]![r.stat])); }
+        return round;
+      }).filter((r) => (gridKind === 'zoomout' ? !!r.picture : r.variants!.length === KINDS[gridKind].sources.length)) : ready.map((r, i) => {
         const answers = r.answers.map((a) => a.trim()).filter(Boolean);
         const correctText = r.answers[r.correct]?.trim();
         return { picture: byId(picIds[i])!, answers, correct: Math.max(0, answers.indexOf(correctText ?? '')), focus: r.focus, zoom: r.zoom };
       }).filter((r) => r.picture);
       const o: QuizOptions = { ...opts, sounds: { tick: byId(sfxIds[0]), tock: byId(sfxIds[1]), ding: opts.kind === 'shiny' ? undefined : byId(sfxIds[2]), sparkle: opts.kind === 'shiny' ? byId(sfxIds[2]) : undefined, whoosh: byId(sfxIds[3]), boom: introId === 'boom' ? byId(sfxIds[4]) : undefined, sting: introId === 'sting' ? byId(sfxIds[4]) : undefined, introVoice: byId(voiceId) } };
+      if (missedCry) toast(`${missedCry} cry sound${missedCry === 1 ? '' : 's'} couldn’t be opened by this browser, so ${missedCry === 1 ? 'that round has' : 'those rounds have'} no cry.`, 'error');
       let start = 0;
       apply(`Quiz: ${qr.length} round${qr.length === 1 ? '' : 's'}`, (p) => { const r = buildQuiz(p, qr, o); start = r.start; return r.project; });
       // Remember which Pokémon went in, so "skip ones I've used" leaves them out next time.
@@ -227,9 +246,14 @@ export function QuizMaker({ onClose }: { onClose: () => void }) {
     </>}>
       <div className="quiz-grid">
         <div className="quiz-preview-col">
-          {settings && <QuizPreview settings={settings} opts={look} round={shown} roundNumber={opts.firstRound + (isShiny ? shinyShownIndex : shownIndex)}
-            shiny={isShiny ? { urls: shinyShown.order.map((src) => shinyShown.urls[src]), correct: gridCorrect(gridKind, shinyShown), note: shinyShown.note, marks: gridKind === 'detail' ? gridMarks(shinyShown) : undefined } : undefined} />}
-          {settings && isShiny && (
+          {settings && <QuizPreview settings={settings} opts={look} round={gridKind === 'zoomout' && isShiny ? { url: shinyShown.urls[0], answers: [], correct: 0, focus: shinyShown.focus, note: shinyShown.note.trim() || undefined } : shown} roundNumber={opts.firstRound + (isShiny ? shinyShownIndex : shownIndex)}
+            shiny={isShiny && gridKind !== 'zoomout' ? {
+              urls: shinyShown.order.map((src) => shinyShown.urls[src]), correct: gridCorrect(gridKind, shinyShown), note: shinyShown.note, marks: gridKind === 'detail' ? gridMarks(shinyShown) : undefined,
+              quote: gridKind === 'dex' ? shinyShown.quote.trim() || 'The Pokédex entry shows here, with the name hidden as _____.' : undefined,
+              question: gridKind === 'hilo' ? HILO_QUESTIONS[shinyShown.stat] : undefined,
+              values: gridKind === 'hilo' && shinyShown.info[0] && shinyShown.info[1] ? shinyShown.order.map((src) => formatStat(shinyShown.stat, shinyShown.info[src]![shinyShown.stat])) : undefined,
+            } : undefined} />}
+          {settings && isGridKind(opts.kind) && (
             <button className="btn sm" style={{ marginTop: 8, width: '100%' }} disabled={thumbBusy} onClick={() => void thumbnail()}
               title="A 1920×1080 picture for YouTube: this round’s four Pokémon on the right, the title on the left">
               <Icon name="download" size={13} />{thumbBusy ? 'Making…' : 'Save 16:9 Thumbnail'}
@@ -241,6 +265,8 @@ export function QuizMaker({ onClose }: { onClose: () => void }) {
             <Seg label="Quiz type" className="quiz-kinds" value={opts.kind} onChange={(v: QuizKind) => setKind(v)} options={[
               { value: 'guess', label: 'Who’s that?' }, { value: 'shiny', label: 'Spot the real shiny' }, { value: 'fake', label: 'Spot the fake shiny' },
               { value: 'odd', label: 'Odd one out' }, { value: 'detail', label: 'Detail detective' },
+              { value: 'cry', label: 'Guess the cry' }, { value: 'zoomout', label: 'Zoom out / pixels' },
+              { value: 'hilo', label: 'Higher or lower' }, { value: 'dex', label: 'Pokédex entry' },
             ]} />
           </div>
           <label className="field"><span>Title (shown every round)</span>
@@ -311,6 +337,22 @@ export function QuizMaker({ onClose }: { onClose: () => void }) {
           <label className="field"><span>Countdown</span>
             <Seg label="Countdown" value={opts.countdown} onChange={(v: QuizOptions['countdown']) => set({ countdown: v })} options={[{ value: 'bar', label: 'Bar' }, { value: 'ring', label: 'Ring' }, { value: 'none', label: 'None' }]} />
           </label>
+          {opts.kind === 'zoomout' && (
+            <div className="field"><span>Reveal style</span>
+              <Seg label="Reveal style" value={opts.zoomStyle ?? 'zoom'} onChange={(v: 'zoom' | 'pixel') => set({ zoomStyle: v })} options={[{ value: 'zoom', label: 'Zoom out' }, { value: 'pixel', label: 'Pixelate' }]} />
+            </div>
+          )}
+          <div className="quiz-growth">
+            <label className="row"><input type="checkbox" checked={!!opts.endScreen} onChange={() => set({ endScreen: !opts.endScreen })} aria-label="Add 5s End Screen" /> Add 5s End Screen <small className="faint">(Recommended for 16:9 YouTube videos)</small></label>
+            {opts.endScreen && <small className="faint">“WHAT WAS YOUR SCORE? COMMENT BELOW 👇” on the same background, with space left at the sides for YouTube’s end-screen video and subscribe buttons.</small>}
+            <label className="field"><span>Channel watermark</span>
+              <input className="input sm" value={opts.watermark ?? ''} maxLength={40} placeholder="@WhoDatMon (empty = none)" onChange={(e) => set({ watermark: e.target.value })} aria-label="Channel watermark" />
+            </label>
+            {readyCount >= MILESTONE_MIN_ROUNDS && <small className="faint">With {MILESTONE_MIN_ROUNDS}+ rounds, “HALFWAY!” and “FINAL ROUND!” badges appear beside the round counter.</small>}
+            {readyCount >= RAMP_MIN_ROUNDS && (
+              <label className="row"><input type="checkbox" checked={!!opts.ramp} onChange={() => set({ ramp: !opts.ramp })} aria-label="Difficulty Ramp" /> Difficulty Ramp <small className="faint">({opts.thinkSeconds + 1}s → {opts.thinkSeconds}s → {Math.max(2, opts.thinkSeconds - 1)}s thinking time, labelled EASY / MEDIUM / HARD)</small></label>
+            )}
+          </div>
           <label className="row"><input type="checkbox" checked={opts.sounds} onChange={() => set({ sounds: !opts.sounds })} /> Sound effects (whoosh, tick-tock, {opts.kind === 'shiny' ? 'sparkle' : 'chime'}{opts.intro ? ', boom' : ''})</label>
         </div>
         {isShiny ? <ShinyRounds key={gridKind} kind={gridKind} rounds={gridRounds} setRounds={setGridRounds} firstRound={opts.firstRound} activeId={shinyShown.id} onActive={setActive} onError={(m) => toast(m, 'error')} onInfo={(m) => toast(m)} /> : (
