@@ -176,6 +176,7 @@ function drawClip(ctx: CanvasRenderingContext2D, rawClip: Clip, t: number, env: 
     layerCanvas.width = lw; layerCanvas.height = lh;
     const lctx = layerCanvas.getContext('2d', layerContextSettings())!;
     lctx.clearRect(0, 0, lw, lh);
+    if (clip.crisp) lctx.imageSmoothingEnabled = false;
     if (src) lctx.drawImage(src, sx, sy, sw, sh, 0, 0, lw, lh);
     else { lctx.fillStyle = clip.color ?? '#000'; lctx.fillRect(0, 0, lw, lh); }
     if (bg && mask) {
@@ -201,6 +202,8 @@ function drawClip(ctx: CanvasRenderingContext2D, rawClip: Clip, t: number, env: 
   ctx.scale(clip.transform.flipH ? -1 : 1, clip.transform.flipV ? -1 : 1);
   // A soft, reduced-size background is stretched with the cheap filter (the expensive one is invisible on a blur).
   ctx.imageSmoothingQuality = env.opts.draft || (softLayer && !pixelFx) ? 'low' : 'high';
+  // Pixel art (the fusion sprites) is drawn with hard edges so every pixel stays sharp.
+  if (clip.crisp) ctx.imageSmoothingEnabled = false;
   if (drawable) ctx.drawImage(drawable, sx, sy, sw, sh, -w / 2, -h / 2, w, h);
   else { ctx.fillStyle = clip.color ?? '#000'; ctx.fillRect(-w / 2, -h / 2, w, h); }
   ctx.restore();

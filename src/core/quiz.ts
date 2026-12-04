@@ -21,7 +21,7 @@ export interface QuizRound {
   focus?: { x: number; y: number };
   /** Four-picture rounds (spot the shiny, odd one out): the pictures in the order shown (A, B, C, D); `correct` is the winner. */
   variants?: MediaItem[];
-  /** Four-picture rounds: a short line shown with the winning card at the reveal, e.g. "ONLY DRAGON-TYPE". */
+  /** Four-picture rounds: a short line shown with the winning card at the reveal, e.g. "ONLY DRAGON-TYPE". Guess the fusion: both names, e.g. "CHARIZARD + SNORLAX". */
   note?: string;
   /**
    * Detail detective: where each picture's deliberate mistake is (0–1 of the picture's width/height),
@@ -47,7 +47,7 @@ export interface MarkBox { x: number; y: number; w: number; h: number }
  * 'shiny' = spot the real shiny, 'odd' = odd one out, 'fake' = spot the fake shiny (three real
  * shinies and one fan recolour), 'detail' = detail detective (the real one among three with a mistake).
  */
-export type QuizKind = 'guess' | 'shiny' | 'odd' | 'fake' | 'detail' | 'cry' | 'zoomout' | 'hilo' | 'dex';
+export type QuizKind = 'guess' | 'shiny' | 'odd' | 'fake' | 'detail' | 'cry' | 'zoomout' | 'hilo' | 'dex' | 'fusion';
 /**
  * Quiz types laid out as four picture cards (A–D). 'cry' = guess the cry (the answer is heard),
  * 'dex' = Pokédex entry quiz (a quote box above the cards).
@@ -57,6 +57,8 @@ export const isGridKind = (k?: QuizKind) => !!k && ['shiny', 'odd', 'fake', 'det
 export const isVersusKind = (k?: QuizKind) => k === 'hilo';
 /** Zoom-out / pixel reveal: one big card that sharpens over the countdown. */
 export const isSingleKind = (k?: QuizKind) => k === 'zoomout';
+/** Guess the fusion: a pixel-art mash-up of two Pokémon; the two originals and both names appear at the reveal. */
+export const isFusionKind = (k?: QuizKind) => k === 'fusion';
 
 export interface QuizOptions {
   title: string;
@@ -117,10 +119,11 @@ export const CRY_TITLE = 'GUESS THE CRY!';
 export const ZOOMOUT_TITLE = 'ZOOM OUT QUIZ!';
 export const HILO_TITLE = 'HIGHER OR LOWER!';
 export const DEX_TITLE = 'POKÉDEX QUIZ!';
+export const FUSION_TITLE = 'GUESS THE FUSION!';
 /** The default title for each quiz type. */
 export const QUIZ_TITLES: Record<QuizKind, string> = {
   guess: "WHO'S THAT\nPOKÉMON?", shiny: SHINY_TITLE, odd: ODD_TITLE, fake: FAKE_TITLE, detail: DETAIL_TITLE,
-  cry: CRY_TITLE, zoomout: ZOOMOUT_TITLE, hilo: HILO_TITLE, dex: DEX_TITLE,
+  cry: CRY_TITLE, zoomout: ZOOMOUT_TITLE, hilo: HILO_TITLE, dex: DEX_TITLE, fusion: FUSION_TITLE,
 };
 /** A short question under the title, where the title alone doesn't say what to look for. */
 export const QUIZ_HINTS: Partial<Record<QuizKind, string>> = { fake: 'One of these is a fan recolour', detail: 'Only one is drawn right', cry: 'Who makes this sound?', dex: 'Whose entry is this?' };
@@ -182,6 +185,70 @@ export function shinyLayout(W: number, H: number, dex = false): { tile: number; 
   const buttons = Array.from({ length: 4 }, (_, i) => ({ x: (i - 1.5) * span, y: dex && cols === 2 ? 0.318 : 0.3 }));
   return { tile, tiles, buttons, btnWidth };
 }
+
+/**
+ * Guess the fusion: where everything goes. The question shows one big card with the fused sprite in the middle.
+ * At the reveal that card shrinks and moves up, the two originals appear side by side underneath it (with a "+"
+ * between them) and a one-line green pill with both names sits at the bottom.
+ * Positions are fractions from the frame's centre; sizes are pixels. Pure, so it can be tested.
+ */
+export interface FusionLayout {
+  wide: boolean;
+  /** Question: the card's size and centre. */
+  box: number; qy: number;
+  /** Reveal: the shrunken fusion card's size and centre. */
+  card: number; cardY: number;
+  /** Reveal: the two originals' tile size, their centres, and the "+" between them. */
+  tile: number; tiles: { x: number; y: number }[]; plus: { x: number; y: number };
+  /** Reveal: the name pill's centre, the biggest letters it may use, and the widest it may be (pixels). */
+  pillY: number; pillFont: number; pillMax: number;
+  countdownY: number;
+}
+export function fusionLayout(W: number, H: number): FusionLayout {
+  const wide = W > H * 1.2;
+  const box = Math.floor(wide ? Math.min(H * 0.52, W * 0.4) : W * 0.78), qy = wide ? 0.05 : 0;
+  // The reveal stack starts just under the round counter and ends above the bottom edge.
+  const top = H * (0.5 - 0.255) + W * 0.04 * 0.65 + H * 0.012, bottom = H * 0.95;
+  const gap = Math.round(H * (wide ? 0.025 : 0.025)), pillFont = Math.round(Math.min(W, H) * 0.062), pillH = Math.round(pillFont * 2.1);
+  const room = bottom - top - 2 * gap - pillH;
+  const tile = Math.floor(Math.min(W * 0.36, wide ? H * 0.26 : W * 0.36, room * 0.45));
+  const card = Math.floor(Math.max(tile, Math.min(W * 0.5, box * 0.7, room - tile)));
+  const total = card + tile + 2 * gap + pillH, offset = Math.max(0, (bottom - top - total) / 2);
+  const cardPx = top + offset + card / 2;
+  const rowPx = top + offset + card + gap + tile / 2;
+  const pillPx = top + offset + card + gap + tile + gap + pillH / 2;
+  const sep = Math.round(tile * 0.42); // the "+" sits in this much room between the two tiles
+  const f = (px: number) => (px - H / 2) / H;
+  return {
+    wide, box, qy, card, cardY: f(cardPx), tile,
+    tiles: [-1, 1].map((d) => ({ x: (d * (tile + sep)) / 2 / W, y: f(rowPx) })),
+    plus: { x: 0, y: f(rowPx) },
+    pillY: f(pillPx), pillFont, pillMax: Math.round(W * 0.92),
+    countdownY: wide ? 0.43 : 0.445,
+  };
+}
+
+/** Title letter size for a wide fusion video: every line fits across the frame and all the lines fit in the space above the counter. */
+export function fusionTitleSize(title: string, W: number, H: number, base: number): number {
+  const lines = title.split('\n'), widest = Math.max(1, ...lines.map((l) => capsWidth(l.trim().toUpperCase(), 1)));
+  return Math.max(24, Math.floor(Math.min(base, (W * 0.86) / widest, (H * 0.22) / lines.length)));
+}
+
+/** The green name pill for a fusion reveal: one line, letters shrink to fit the width, the pill hugs the text. */
+export function fusionPillStyle(label: string, L: Pick<FusionLayout, 'pillFont' | 'pillMax'>, W: number): Partial<TextStyle> {
+  const content = label.trim().replace(/\s+/g, ' ');
+  const pad = (n: number) => Math.round(n * 0.45);
+  // Room for the pill's padding and border inside the widest allowed width.
+  const fit = (L.pillMax - 2 * pad(L.pillFont) - 20) / Math.max(1, capsWidth(content, 1) * 1.08);
+  const size = Math.max(8, Math.floor(Math.min(L.pillFont, fit)));
+  const wanted = capsWidth(content, size) * 1.08 + 2 * pad(size) + 20;
+  return {
+    ...greenPillStyle(content, size * 10, W),
+    fontSize: size, backgroundPadding: pad(size), backgroundRadius: Math.round(size * 0.6),
+    boxWidth: Math.min(0.98, Math.min(L.pillMax, wanted * 1.1) / W),
+  };
+}
+
 const INTRO = 1;
 
 /** Where the Pokédex quiz's quote box sits (centre, as a fraction of the height). */
@@ -434,7 +501,7 @@ export function buildQuiz(p: Project, rounds: QuizRound[], o: QuizOptions): { pr
   const SLAM = Math.min(0.6, Math.max(0.25, intro * 0.6));
 
   // Spot the shiny and odd one out share the four-card layout.
-  const shiny = isGridKind(o.kind), versus = isVersusKind(o.kind), single = isSingleKind(o.kind);
+  const shiny = isGridKind(o.kind), versus = isVersusKind(o.kind), single = isSingleKind(o.kind), fusion = isFusionKind(o.kind);
   // Intro: the title slams in over a starburst, holds, then crossfades into round 1.
   if (intro) {
     // Cover: phones and apps use a video's very first frame as its thumbnail, so when the
@@ -481,7 +548,7 @@ export function buildQuiz(p: Project, rounds: QuizRound[], o: QuizOptions): { pr
     }
   }
   // Starburst behind the picture for every round.
-  if (o.burst && rounds.length && !shiny && !versus && !single) {
+  if (o.burst && rounds.length && !shiny && !versus && !single && !fusion) {
     const b = createShapeClip(burstStyle(q, W * 0.98), roundsStart, roundsEnd - roundsStart);
     b.transform = { ...b.transform, y: -0.02 };
     b.motion = motion({ in: intro ? 'fade' : 'zoom', duration: intro ? FADE : 0.35 });
@@ -759,7 +826,94 @@ export function buildQuiz(p: Project, rounds: QuizRound[], o: QuizOptions): { pr
     snd(o.sounds.ding, thinkEnd);
   });
 
-  if (!shiny && !versus && !single) rounds.forEach((r, k) => {
+
+  // Guess the fusion: the fused sprite on one big card while the timer ticks; at the reveal the card shrinks up and
+  // the two originals pop in underneath with a "+" between, then a green pill names them both.
+  if (fusion) rounds.forEach((r, k) => {
+    const s = roundsStart + plan[k].at, len = plan[k].len, think = plan[k].think, thinkEnd = s + INTRO + think, H = p.settings.height;
+    const L = fusionLayout(W, H), navy = '#1b2a57', end = s + len;
+    const MOVE = 0.5; // how long the card takes to slide up and shrink
+    const firstIn: Partial<ClipMotion> = intro ? { in: 'fade', duration: FADE } : { in: 'slam', duration: 0.7 };
+    // On a wide video the title would fill the frame's height, so its letters shrink to leave the card room.
+    put(T.title, text(s, len, -0.345, 0, L.wide ? { ...titleStyle, fontSize: fusionTitleSize(o.title, W, H, titleStyle.fontSize ?? 0) } : titleStyle, k === 0 ? firstIn : { in: 'pop', duration: 0.35 }));
+    counterRow(k, s, len, -0.255, o.showRound ? `Round ${o.firstRound + k}` : '', { fontFamily: 'Archivo Black', fontSize: Math.round(W * 0.04), color: o.accent, strokeColor: '#1f4fb8', strokeWidth: 5 }, s + 0.15, { in: 'fade' });
+    // Shrinking: the card and the sprite scale by the same factor and slide to the same place.
+    const shrink = L.card / L.box;
+    const slide = (clip: Clip, scale: number) => {
+      const t0 = thinkEnd - clip.start;
+      clip.keyframes = {
+        ...clip.keyframes,
+        y: [{ t: 0, v: L.qy, ease: 'hold' }, { t: t0, v: L.qy, ease: 'easeInOut' }, { t: t0 + MOVE, v: L.cardY, ease: 'linear' }],
+        scale: [{ t: 0, v: scale, ease: 'hold' }, { t: t0, v: scale, ease: 'easeInOut' }, { t: t0 + MOVE, v: scale * shrink, ease: 'linear' }],
+      };
+    };
+    const cardStyle: ShapeStyle = { ...defaultShape('rect'), width: L.box, height: L.box, radius: L.box * 0.07, fill: '#ffffff', fill2: '#dfeaff', stroke: navy, strokeWidth: 9, shadow: 14 };
+    const card = createShapeClip(cardStyle, s + 0.2, len - 0.2);
+    card.name = 'Fusion card';
+    card.transform = { ...card.transform, y: L.qy };
+    card.motion = motion({ in: 'pop' });
+    slide(card, card.transform.scale);
+    put(T.card, card);
+    const m = r.picture;
+    const pic = createClipFromMedia(m, s + 0.35);
+    pic.duration = end - pic.start;
+    pic.fit = 'contain';
+    pic.crisp = true; // pixel art: hard edges, never smoothed
+    pic.name = 'Fusion';
+    const full = pictureScale(q, m, L.box * 0.9);
+    pic.transform = { ...pic.transform, y: L.qy, scale: full };
+    pic.motion = motion({ in: 'pop' });
+    slide(pic, full);
+    put(T.variant, pic);
+    // The two originals, side by side, with a bold "+" between them.
+    const parts = (r.variants ?? []).slice(0, 2);
+    const at = thinkEnd + MOVE * 0.6;
+    parts.forEach((pm, i) => {
+      const { x, y } = L.tiles[i], t = at + i * 0.15;
+      const tileCard = createShapeClip({ ...cardStyle, width: L.tile, height: L.tile, radius: L.tile * 0.1, strokeWidth: 8, shadow: 12 }, t, end - t);
+      tileCard.name = i ? 'Body card' : 'Head card';
+      tileCard.transform = { ...tileCard.transform, x, y };
+      tileCard.motion = motion({ in: 'pop' });
+      put(T.card + 1 + i, tileCard);
+      const tp = createClipFromMedia(pm, t + 0.06);
+      tp.duration = end - tp.start;
+      tp.fit = 'contain';
+      tp.name = i ? 'Body Pokémon' : 'Head Pokémon';
+      tp.transform = { ...tp.transform, x, y, scale: pictureScale(q, pm, L.tile * 0.86) };
+      tp.motion = motion({ in: 'pop' });
+      put(T.variant + 1 + i, tp);
+    });
+    if (parts.length === 2) {
+      const ps = Math.round(L.tile * 0.38), tp = at + 0.1;
+      const plus = text(tp, end - tp, L.plus.y, L.plus.x, {
+        content: '+', fontFamily: 'Archivo Black', fontSize: ps, color: o.accent, strokeColor: navy, strokeWidth: Math.round(ps * 0.16),
+        shadowColor: 'rgba(0,0,0,0.35)', shadowOffsetY: 6, align: 'center', singleLine: true, boxWidth: (ps * 1.4) / W,
+      }, { in: 'pop', duration: 0.3 });
+      plus.name = 'Plus';
+      put(T.letter, plus);
+    }
+    // Both names, one line, green.
+    const name = (r.note ?? '').trim();
+    if (name) {
+      const tn = at + 0.35;
+      const label = text(tn, end - tn, L.pillY, 0, fusionPillStyle(name, L, W), { in: 'pop', duration: 0.35 });
+      label.name = 'Names';
+      put(T.note, label);
+    }
+    if (o.countdown !== 'none') {
+      const cd = createShapeClip(o.countdown === 'bar'
+        ? { ...defaultShape('countdown'), countStyle: 'bar', width: W * 0.74, height: 36, radius: 18, fill: 'rgba(0,0,0,0.35)', stroke: o.accent }
+        : { ...defaultShape('countdown'), width: W * 0.16, height: W * 0.16, stroke: o.accent }, s + INTRO, think);
+      cd.transform = { ...cd.transform, y: L.countdownY };
+      cd.motion = motion({ in: 'fade', out: 'fade', duration: 0.2 });
+      put(T.countdown, cd);
+    }
+    snd(o.sounds.whoosh, s, swoosh);
+    for (let i = 0; i < Math.floor(think); i++) snd(i % 2 && o.sounds.tock ? o.sounds.tock : o.sounds.tick, s + INTRO + i);
+    snd(o.sounds.ding, thinkEnd);
+  });
+
+  if (!shiny && !versus && !single && !fusion) rounds.forEach((r, k) => {
     const s = roundsStart + plan[k].at, len = plan[k].len, think = plan[k].think;
     const thinkEnd = s + INTRO + think;
     // Titles
@@ -948,7 +1102,7 @@ export const THUMB_H = 1080;
 /** The green pill under the round count: what kind of quiz this is. */
 export const THUMB_LABELS: Record<QuizKind, string> = {
   guess: "WHO'S THAT?", shiny: 'REAL VS FAKE', fake: 'REAL VS FAKE', odd: 'ODD ONE OUT', detail: 'DETAIL DETECTIVE',
-  cry: 'GUESS THE CRY', zoomout: 'ZOOM OUT QUIZ', hilo: 'HIGHER OR LOWER', dex: 'POKÉDEX QUIZ',
+  cry: 'GUESS THE CRY', zoomout: 'ZOOM OUT QUIZ', hilo: 'HIGHER OR LOWER', dex: 'POKÉDEX QUIZ', fusion: 'GUESS THE FUSION',
 };
 
 /** "30 ROUNDS" (or "1 ROUND"). */

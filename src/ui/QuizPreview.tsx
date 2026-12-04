@@ -84,7 +84,9 @@ export function QuizPreview({ settings, opts, round, roundNumber, shiny }: {
     const base = createProject('Quiz preview', settings);
     if (shiny) {
       const variants: MediaItem[] = four.slice(0, shiny.urls.length).map((f, i) => ({ ...picture, id: `${PIC_ID}${i}`, fingerprint: `${PIC_ID}${i}`, ...sizeOf(f) }));
-      return buildQuiz({ ...base, media: variants }, [{ picture: variants[0], answers: [], correct: shiny.correct, variants, note: shiny.note, marks: shiny.marks, quote: shiny.quote, question: shiny.question, values: shiny.values }], { ...opts, firstRound: roundNumber, sounds: {} }).project;
+      // Guess the fusion: the first picture is the fused sprite, the other two are the originals.
+      const fusion = opts.kind === 'fusion';
+      return buildQuiz({ ...base, media: variants }, [{ picture: variants[0], answers: [], correct: shiny.correct, variants: fusion ? variants.slice(1) : variants, note: shiny.note, marks: shiny.marks, quote: shiny.quote, question: shiny.question, values: shiny.values }], { ...opts, firstRound: roundNumber, sounds: {} }).project;
     }
     const filled = round.answers.map((a, i) => a.trim() || (i < 2 ? `Answer ${'ABCD'[i]}` : '')).filter(Boolean);
     const correctText = round.answers[round.correct]?.trim() || `Answer ${'ABCD'[round.correct]}`;

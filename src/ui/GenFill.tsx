@@ -7,7 +7,7 @@
  * "Skip ones I've already used" carries on from the last video.
  */
 import { useEffect, useState } from 'react';
-import { dexRange, GENERATIONS } from '../core/pokedex';
+import { dexRange, FUSION_MAX, GENERATIONS } from '../core/pokedex';
 import type { QuizKind } from '../core/quiz';
 import { prefs } from '../storage/db';
 import { Icon } from './components/Icon';
@@ -42,7 +42,8 @@ export function restoreUsed(text: string): number | null {
     let n = 0;
     for (const [k, list] of Object.entries(data.used)) {
       if (!Array.isArray(list)) continue;
-      const nums = list.filter((x): x is number => Number.isInteger(x) && x >= 1 && x <= 2000);
+      const top = k === 'fusion' ? 999_999 : 2000; // a fusion is remembered as one number: head × 1000 + body
+      const nums = list.filter((x): x is number => Number.isInteger(x) && x >= 1 && x <= top);
       n += nums.length;
       const key = k as QuizKind;
       all[key] = [...new Set([...(all[key] ?? []), ...nums])].sort((a, b) => a - b);
@@ -65,7 +66,7 @@ export interface FillChoice {
 }
 
 /** Pokémon each round uses, for the "left" count. */
-const PER: Record<QuizKind, number> = { guess: 1, shiny: 1, detail: 1, fake: 4, odd: 4, cry: 4, dex: 4, zoomout: 1, hilo: 2 };
+const PER: Record<QuizKind, number> = { guess: 1, shiny: 1, detail: 1, fake: 4, odd: 4, cry: 4, dex: 4, zoomout: 1, hilo: 2, fusion: 2 };
 const HINT: Partial<Record<QuizKind, string>> = {
   guess: 'Each round: the official picture, its name as the answer, and three other names from the same generation.',
   odd: 'Each round has one clear answer: three that share an exact typing (or evolve the same way), and one that doesn’t. The reveal note says the rule.',
@@ -75,6 +76,7 @@ const HINT: Partial<Record<QuizKind, string>> = {
   zoomout: 'Each round: one picture that starts zoomed in (or blocky) and clears as the timer runs out, then its name.',
   hilo: 'Each round: two Pokémon and a stat where they aren’t tied (weight, height, speed or attack). Both values show at the reveal.',
   dex: 'Each round: four pictures and the first one’s Pokédex entry (under about 130 characters, its name replaced by _____).',
+  fusion: 'Each round: a random head and body from Gen 1 and 2 (#1–251). The fused picture, both originals and their names are fetched for you.',
 };
 
 export function GenFill({ kind, onFill, busy }: { kind: QuizKind; onFill: (c: FillChoice) => void; busy: boolean }) {
@@ -89,23 +91,27 @@ export function GenFill({ kind, onFill, busy }: { kind: QuizKind; onFill: (c: Fi
   useEffect(() => { keepStorage(); }, []);
   const per = PER[kind];
   const skipSet = new Set(skip ? used : []);
-  const left = dexRange(gen).filter((n) => !skipSet.has(n)).length;
+  // Fusions: any two different Pokémon from #1–251, so there are always plenty of pairings left.
+  const fusion = kind === 'fusion';
+  const left = fusion ? FUSION_MAX * (FUSION_MAX - 1) - skipSet.size : dexRange(gen).filter((n) => !skipSet.has(n)).length;
   const fill = () => {
-    prefs.set('quizFillGen', gen);
-    onFill({ gen, count, order, skip: skip ? used : [] });
+    if (!fusion) prefs.set('quizFillGen', gen);
+    onFill({ gen: fusion ? 0 : gen, count, order, skip: skip ? used : [] });
   };
   return (
     <div className="gen-fill" role="group" aria-label="Fill rounds from a generation">
       <b>Fill rounds from a generation</b>
       <div className="gen-fill-row">
-        <select className="input sm" value={gen} onChange={(e) => setGen(+e.target.value)} aria-label="Generation">
-          <option value={0}>All generations</option>
-          {GENERATIONS.map((g) => <option key={g.gen} value={g.gen}>Gen {g.gen} · {g.region} (#{g.from}–{g.to})</option>)}
-        </select>
+        {fusion ? <span className="input sm" style={{ display: 'inline-flex', alignItems: 'center' }}>Gen 1 &amp; 2 (#1–{FUSION_MAX})</span> : (
+          <select className="input sm" value={gen} onChange={(e) => setGen(+e.target.value)} aria-label="Generation">
+            <option value={0}>All generations</option>
+            {GENERATIONS.map((g) => <option key={g.gen} value={g.gen}>Gen {g.gen} · {g.region} (#{g.from}–{g.to})</option>)}
+          </select>
+        )}
         <select className="input sm" value={count} onChange={(e) => setCount(+e.target.value)} aria-label="How many rounds">
           {[1, 2, 3, 4, 5, 6, 8, 10].map((n) => <option key={n} value={n}>{n} round{n === 1 ? '' : 's'}</option>)}
         </select>
-        {kind !== 'odd' && (
+        {kind !== 'odd' && !fusion && (
           <select className="input sm" value={order} onChange={(e) => setOrder(e.target.value as 'random' | 'dex')} aria-label="Order">
             <option value="random">Random</option>
             <option value="dex">Pokédex order</option>
@@ -114,7 +120,7 @@ export function GenFill({ kind, onFill, busy }: { kind: QuizKind; onFill: (c: Fi
       </div>
       <label className="row" style={{ gap: 6 }}>
         <input type="checkbox" checked={skip} onChange={() => setSkip(!skip)} aria-label="Skip Pokémon I've already used" />
-        <span>Skip ones I’ve already used <small className="faint">({used.length} used · {left} left{gen ? ` in Gen ${gen}` : ''})</small></span>
+        <span>{fusion ? 'Skip fusions I’ve already used' : 'Skip ones I’ve already used'} <small className="faint">({fusion ? `${used.length} fusion${used.length === 1 ? '' : 's'} used` : `${used.length} used · ${left} left${gen ? ` in Gen ${gen}` : ''}`})</small></span>
         {used.length > 0 && <button className="btn sm ghost" onClick={() => { forgetUsed(kind); setUsed([]); }}>Reset</button>}
         <button className="btn sm ghost" onClick={() => { setBackup(!backup); setNote(''); }} aria-expanded={backup}>Backup</button>
       </label>

@@ -14,7 +14,7 @@
  * worked out from PokéAPI's data.
  */
 import { useRef, useState } from 'react';
-import { parseDex, pickDex } from '../core/pokedex';
+import { fusionKey, parseDex, parseFusionId, pickDex, pickFusionPairs } from '../core/pokedex';
 import { planOddRounds } from '../core/pokeTrivia';
 import { formatStat, HILO_QUESTIONS, HILO_STATS, higherOf, pickStat, type HiloStat, type HiloValues } from '../core/pokeExtras';
 import type { MarkBox } from '../core/quiz';
@@ -22,6 +22,7 @@ import { Icon } from './components/Icon';
 import { makeDetailFiles } from './detailFakes';
 import { GenFill, type FillChoice } from './GenFill';
 import { dexEntry, evolutionTable, fetchCry, pokeInfo, species, typeTable } from './pokeapi';
+import { fetchFusion, type FusionSource } from './fusionFetch';
 import { fetchArtwork } from './pokedexFetch';
 import { suggestFocus } from './quizFocus';
 import { makeFakes } from './shinyFakes';
@@ -29,7 +30,7 @@ import { makeFakes } from './shinyFakes';
 export { rememberUsed, usedDex } from './GenFill';
 
 /** Every quiz type except Who's that? keeps its rounds here (four cards, two cards, or one big card). */
-export type GridKind = 'shiny' | 'odd' | 'fake' | 'detail' | 'cry' | 'dex' | 'zoomout' | 'hilo';
+export type GridKind = 'shiny' | 'odd' | 'fake' | 'detail' | 'cry' | 'dex' | 'zoomout' | 'hilo' | 'fusion';
 
 interface KindSpec {
   /** Picture slots, always in this order. */
@@ -84,6 +85,11 @@ export const KINDS: Record<GridKind, KindSpec> = {
     note: '', genFill: true,
     help: 'Type two Pokédex numbers and tap Fetch: a stat (weight, height, speed or attack) where they aren’t tied is picked, and both values show on the cards at the reveal. Change the stat below if you like.',
   },
+  fusion: {
+    sources: ['Fusion', 'Head', 'Body'], dex: ['Head #', 'Body #'], winner: 0, auto: [], answer: 'Fusion', reroll: null,
+    note: 'Names shown at the reveal, e.g. CHARIZARD + SNORLAX', genFill: true,
+    help: 'Type the head’s and the body’s Pokédex numbers (1–251) and tap Fetch: the fused picture (the fan-made one if an artist has drawn it, otherwise the auto-generated one), both originals’ official pictures and their names come down for you. Or add your own pictures and names.',
+  },
   detail: {
     sources: ['Real', 'Edit 1', 'Edit 2', 'Edit 3'], dex: ['Pokédex #'], winner: 0, auto: [1, 2, 3], answer: 'Real one', reroll: '🎲 New edits',
     note: 'Reveal note (optional), e.g. THE REAL ONE', genFill: true,
@@ -123,6 +129,8 @@ export interface ShinyDraft {
   info: (HiloValues | null)[];
   /** Zoom-out: the solid spot the zoom starts on (0..1 of the picture). */
   focus?: { x: number; y: number };
+  /** Guess the fusion: which collection the fused picture came from (a fan-made one or the auto-generated one). */
+  via?: FusionSource;
 }
 let seq = 1;
 export function shuffled(n = 4): number[] {
@@ -146,12 +154,15 @@ export const hiloWinner = (r: ShinyDraft): 0 | 1 => (r.info[0] && r.info[1] ? hi
 export const hiloReady = (r: ShinyDraft): boolean => !!(r.info[0] && r.info[1] && r.info[0][r.stat] !== r.info[1][r.stat]);
 /** Is a round complete for this quiz type? */
 export function draftReady(kind: GridKind, r: ShinyDraft): boolean {
+  if (kind === 'fusion') return !r.busy && !!r.files[0]; // the two originals are optional
   if (r.busy || !KINDS[kind].sources.every((_, i) => r.files[i])) return false;
   if (kind === 'cry') return !!r.audio;
   if (kind === 'dex') return r.quote.trim().length > 0;
   if (kind === 'hilo') return hiloReady(r);
   return true;
 }
+/** Guess the fusion: the pictures in the order the video uses them — the fused picture, then (if both are there) the head and the body. */
+export const fusionSources = (r: ShinyDraft): number[] => [0, ...(r.files[1] && r.files[2] ? [1, 2] : [])];
 export const shinyCorrect = (r: ShinyDraft) => r.order.indexOf(1);
 export const oddCorrect = (r: ShinyDraft) => r.order.indexOf(0);
 export const gridCorrect = (kind: GridKind, r: ShinyDraft) => Math.max(0, r.order.indexOf(kind === 'hilo' ? hiloWinner(r) : KINDS[kind].winner));
@@ -251,11 +262,28 @@ export function ShinyRounds({ kind = 'shiny', rounds, setRounds, firstRound, onA
     if ((kind === 'shiny' && src < 2) || (kind === 'detail' && src === 0)) await makeAuto(r.id, { files: { [src]: f } });
     if (kind === 'fake' && src === 0) patch(r.id, (x) => ({ ...x, base: null }));
     if (kind === 'zoomout') void focusOn(r.id, f);
+    if (kind === 'fusion' && src === 0) patch(r.id, (x) => ({ ...x, via: undefined }));
+  };
+
+  /** Guess the fusion: the fused picture, both originals' official pictures and both names, from the two numbers typed. */
+  const fetchFusionRound = async (r: ShinyDraft, i: number) => {
+    const [h, b] = r.dex;
+    if (!h.trim() || !b.trim()) { onError(`Type both the Head # and the Body # for round ${i + 1}.`); return; }
+    const head = parseFusionId(h), body = parseFusionId(b);
+    if (head === null || body === null) { onError(`Fusions use Pokédex numbers from 1 to 251 — “${(head === null ? h : b).trim()}” isn’t one of those.`); return; }
+    if (head === body) { onError(`Pick two different Pokémon for round ${i + 1} — a Pokémon can’t be fused with itself.`); return; }
+    setBusy(r.id, true);
+    try {
+      const [fusion, headArt, bodyArt, headName, bodyName] = await Promise.all([fetchFusion(head, body), fetchArtwork(head), fetchArtwork(body), species(head), species(body)]);
+      setFiles(r.id, { 0: fusion.file, 1: headArt, 2: bodyArt }, false);
+      patch(r.id, (x) => ({ ...x, via: fusion.via, note: `${headName.name} + ${bodyName.name}`, fetched: [...new Set([...x.fetched, fusionKey(head, body)])] }));
+    } catch (e) { onError((e as Error).message); } finally { setBusy(r.id, false); }
   };
 
   /** Fill pictures in from the Pokédex numbers typed for a round. */
   const fetchDex = async (r: ShinyDraft, i: number) => {
     onActive(r.id);
+    if (kind === 'fusion') { await fetchFusionRound(r, i); return; }
     const one = spec.dex.length === 1;
     const wanted = r.dex.slice(0, spec.dex.length).map((v) => (v.trim() ? parseDex(v) : undefined));
     const bad = wanted.findIndex((n) => n === null);
@@ -360,6 +388,13 @@ export function ShinyRounds({ kind = 'shiny', rounds, setRounds, firstRound, onA
       await fill(lists);
       return;
     }
+    if (kind === 'fusion') {
+      // Random pairs from Gen 1 and 2 (#1–251), leaving out pairings already used in videos.
+      const pairs = pickFusionPairs(c.count, c.skip);
+      if (!pairs.length) { onError('No fusions left. Tap Reset to reuse them.'); return; }
+      await fill(pairs.map((p) => ({ nums: [p.head, p.body] })));
+      return;
+    }
     const per = kind === 'fake' || kind === 'cry' || kind === 'dex' ? 4 : kind === 'hilo' ? 2 : 1;
     const nums = pickDex(c.gen, c.count * per, c.skip, c.order);
     const lists: { nums: number[]; note?: string }[] = [];
@@ -385,12 +420,12 @@ export function ShinyRounds({ kind = 'shiny', rounds, setRounds, firstRound, onA
       {rounds.map((r, i) => (
         <div key={r.id} className={`quiz-round shiny-round${r.id === activeId && rounds.length > 1 ? ' previewing' : ''}`} onFocus={() => onActive(r.id)}>
           <div className="row wrap" style={{ rowGap: 4 }}><b style={{ whiteSpace: 'nowrap', flex: 'none' }}>Round {firstRound + i}</b>
-            <span className="shiny-answer" style={{ whiteSpace: 'nowrap', flex: '1 0 auto' }}>{kind !== 'zoomout' && (kind === 'hilo' ? hiloReady(r) : r.files[spec.winner]) && <>{spec.answer} is <b>{'ABCD'[gridCorrect(kind, r)]}</b></>}</span>
+            <span className="shiny-answer" style={{ whiteSpace: 'nowrap', flex: '1 0 auto' }}>{kind !== 'zoomout' && kind !== 'fusion' && (kind === 'hilo' ? hiloReady(r) : r.files[spec.winner]) && <>{spec.answer} is <b>{'ABCD'[gridCorrect(kind, r)]}</b></>}</span>
             <span className="row" style={{ gap: 2, marginLeft: 'auto' }}>
               {spec.reroll && spec.auto.some((s) => !r.own[s]) && (kind === 'fake' ? r.base : kind === 'shiny' ? r.files[0] && r.files[1] : r.files[0]) && (
                 <button className="btn sm ghost" disabled={r.busy} onClick={() => { onActive(r.id); void makeAuto(r.id); }} aria-label={`${spec.reroll.replace('🎲 ', '')} for round ${i + 1}`}>{spec.reroll}</button>
               )}
-              {kind !== 'zoomout' && <button className="btn sm ghost" onClick={() => { onActive(r.id); patch(r.id, (x) => ({ ...x, order: shuffled(spec.sources.length) })); }} aria-label={`Shuffle round ${i + 1}`}>Shuffle</button>}
+              {kind !== 'zoomout' && kind !== 'fusion' && <button className="btn sm ghost" onClick={() => { onActive(r.id); patch(r.id, (x) => ({ ...x, order: shuffled(spec.sources.length) })); }} aria-label={`Shuffle round ${i + 1}`}>Shuffle</button>}
               {rounds.length > 1 && <button className="icon-btn sm" onClick={() => setRounds((rs) => rs.filter((x) => x.id !== r.id))} aria-label={`Remove round ${i + 1}`}><Icon name="trash" size={13} /></button>}
             </span>
           </div>
@@ -407,10 +442,10 @@ export function ShinyRounds({ kind = 'shiny', rounds, setRounds, firstRound, onA
             {spec.sources.map((name, src) => (
               <div key={src} className="shiny-slot">
                 <button className={`quiz-pic${src === spec.winner ? ' real' : ''}`} onClick={() => inputs.current.get(`${r.id}-${src}`)?.click()} aria-label={`${name} picture for round ${i + 1}`}>
-                  {r.urls[src] ? <img src={r.urls[src]!} alt="" />
+                  {r.urls[src] ? <img src={r.urls[src]!} alt="" style={kind === 'fusion' && src === 0 ? { imageRendering: 'pixelated' } : undefined} />
                     : spec.auto.includes(src) ? <small>{r.busy ? 'Making…' : 'Made for you'}</small>
                       : <><Icon name="image" size={20} /><small>{r.busy ? 'Loading…' : 'Add'}</small></>}
-                  {r.urls[src] && kind !== 'zoomout' && <span className="shiny-letter">{'ABCD'[r.order.indexOf(src)]}</span>}
+                  {r.urls[src] && kind !== 'zoomout' && kind !== 'fusion' && <span className="shiny-letter">{'ABCD'[r.order.indexOf(src)]}</span>}
                 </button>
                 <small className={src === spec.winner ? 'shiny-name real' : 'shiny-name'}>{name}</small>
                 <input ref={(el) => { if (el) inputs.current.set(`${r.id}-${src}`, el); }} type="file" accept="image/*" hidden aria-label={`Round ${i + 1} ${name.toLowerCase()} file`}
@@ -438,9 +473,10 @@ export function ShinyRounds({ kind = 'shiny', rounds, setRounds, firstRound, onA
               {r.info[0] && r.info[1] && <small className="faint">{formatStat(r.stat, r.info[0][r.stat])} vs {formatStat(r.stat, r.info[1][r.stat])}{r.info[0][r.stat] === r.info[1][r.stat] ? ' — tied! pick another stat' : ''}</small>}
             </div>
           )}
-          {kind !== 'hilo' && <input className="input" maxLength={32} value={r.note} placeholder={spec.note} aria-label={`Round ${i + 1} reveal note`}
+          {kind === 'fusion' && r.files[0] && <small className="faint" role="status">{r.via === 'custom' ? 'Fan-made fusion sprite.' : r.via === 'autogen' ? 'Auto-generated fusion sprite (no fan-made one for this pair).' : 'Your own picture.'}</small>}
+          {kind !== 'hilo' && <input className="input" maxLength={kind === 'fusion' ? 40 : 32} value={r.note} placeholder={spec.note} aria-label={`Round ${i + 1} reveal note`}
             onChange={(e) => { const v = e.target.value; patch(r.id, (x) => ({ ...x, note: v })); }} />}
-          <small className="faint">{spec.help}{kind === 'zoomout' || kind === 'hilo' ? '' : ' The letters are shuffled; tap Shuffle for a different order.'}</small>
+          <small className="faint">{spec.help}{kind === 'zoomout' || kind === 'hilo' || kind === 'fusion' ? '' : ' The letters are shuffled; tap Shuffle for a different order.'}</small>
         </div>
       ))}
       <button className="btn" onClick={() => setRounds((rs) => [...rs, blankFor(kind)])}><Icon name="plus" size={14} />Add a round</button>

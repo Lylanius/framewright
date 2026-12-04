@@ -317,6 +317,8 @@ export interface Clip {
   keepPitch?: boolean;
   /** Audio clips: repeat the sound over and over to fill the clip (a background-music bed). */
   loop?: boolean;
+  /** Pixel art: draw the picture with hard edges (nearest-neighbour) instead of smoothing it when it is scaled up. */
+  crisp?: boolean;
   text?: TextStyle;
   /** For solid colour clips. */
   color?: string;

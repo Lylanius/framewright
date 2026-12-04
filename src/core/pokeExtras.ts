@@ -97,6 +97,7 @@ const TAGS: Record<QuizKind, string[]> = {
   zoomout: ['#Pokemon', '#PokemonQuiz', '#GuessThePokemon', '#Anime', '#Gaming'],
   hilo: ['#Pokemon', '#PokemonQuiz', '#HigherOrLower', '#Anime', '#Gaming'],
   dex: ['#Pokemon', '#PokemonQuiz', '#Pokedex', '#Anime', '#Gaming'],
+  fusion: ['#Pokemon', '#PokemonQuiz', '#PokemonFusion', '#GuessThePokemon', '#Gaming'],
 };
 
 const HOOKS: Record<QuizKind, string[]> = {
@@ -109,6 +110,7 @@ const HOOKS: Record<QuizKind, string[]> = {
   zoomout: ['Can you guess it before it’s fully revealed?', 'Name the Pokémon as it comes into focus!', 'How early can you guess?'],
   hilo: ['Who’s bigger, faster, stronger? You decide!', 'Higher or lower? These Pokémon stats will surprise you.', 'Think you know your Pokémon stats?'],
   dex: ['Can you guess the Pokémon from its Pokédex entry?', 'Read the Pokédex entry… who is it?', 'Only real fans know these entries.'],
+  fusion: ['Which TWO Pokémon were fused together?', 'Can you split the fusion back into its two Pokémon?', 'Two Pokémon, one weird mash-up. Name both!'],
 };
 
 /**

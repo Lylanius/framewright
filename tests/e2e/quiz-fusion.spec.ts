@@ -1,0 +1,185 @@
+import { expect, test, type Page } from '@playwright/test';
+import fs from 'node:fs';
+import { FX, fakeHosts, hasFanSprite } from '../helpers/fakeHosts';
+
+// "Guess the fusion": two Pokédex numbers → the fused sprite (fan-made if there is one, otherwise auto-generated),
+// both originals and their names. The sprite hosts are stood in for by local pictures.
+async function openQuizMaker(page: Page, isMobile: boolean, preset: RegExp = /^TikTok/) {
+  await page.getByRole('button', { name: preset }).click();
+  if (isMobile) await page.locator('.mobile-tabs').getByRole('button', { name: 'Templates' }).tap();
+  else await page.locator('.rail').getByRole('button', { name: 'Templates', exact: true }).click();
+  await page.getByRole('button', { name: 'Make a quiz' }).click();
+}
+const project = (page: Page) => page.evaluate(() => (window as any).__fw.app.getState().project);
+const allClips = (p: any) => p.tracks.flatMap((t: any) => t.clips.map((c: any) => ({ ...c, track: t.name })));
+const seekTo = (page: Page, t: number) => page.evaluate((tt) => { (window as any).__fwPlayer.seek(tt); }, t);
+const shot = async (page: Page, name: string) => { fs.mkdirSync('test-results', { recursive: true }); await page.locator('.stage canvas').first().screenshot({ path: `test-results/${name}.png` }); };
+const name = (id: number) => FX.names[String(id)];
+
+test('guess the fusion: fetch by number, fan-made first then auto-generated, names and pictures, built and drawn crisp', async ({ page, isMobile }) => {
+  test.skip(isMobile, 'desktop flow');
+  test.setTimeout(120_000);
+  const asked = await fakeHosts(page);
+  await page.goto('/');
+  await openQuizMaker(page, false);
+  await page.getByRole('radio', { name: 'Guess the fusion' }).click();
+  await expect(page.getByLabel('Quiz title')).toHaveValue('GUESS THE FUSION!');
+  // Two boxes, Head # and Body #, and a Fetch button.
+  await expect(page.getByLabel('Round 1 Head # Pokédex number')).toBeVisible();
+  await expect(page.getByLabel('Round 1 Body # Pokédex number')).toBeVisible();
+  // 6 + 3 = 9 → a fan-made sprite exists; 4 + 5 = 9 too. Use 6 and 4 (10, none) for the fallback afterwards.
+  await page.getByLabel('Round 1 Head # Pokédex number').fill('6');
+  await page.getByLabel('Round 1 Body # Pokédex number').fill('3');
+  expect(hasFanSprite(6, 3)).toBe(true);
+  await page.getByRole('button', { name: 'Fetch round 1 from the Pokédex' }).click();
+  await expect(page.locator('.shiny-slot img')).toHaveCount(3, { timeout: 30_000 });
+  await expect(page.getByText('Fan-made fusion sprite.')).toBeVisible();
+  await expect(page.getByLabel('Round 1 reveal note')).toHaveValue(`${name(6)} + ${name(3)}`);
+  expect(asked.some((u) => u.endsWith('/custom-fusion-sprites/main/CustomBattlers/6.3.png'))).toBe(true);
+  expect(asked.some((u) => u.includes('autogen-fusion-sprites') && u.endsWith('6.3.png'))).toBe(false); // the fallback wasn't needed
+  // A pairing with no fan-made sprite falls back to the auto-generated one.
+  await page.getByRole('button', { name: 'Add a round' }).click();
+  await page.getByLabel('Round 2 Head # Pokédex number').fill('6');
+  await page.getByLabel('Round 2 Body # Pokédex number').fill('4');
+  expect(hasFanSprite(6, 4)).toBe(false);
+  await page.getByRole('button', { name: 'Fetch round 2 from the Pokédex' }).click();
+  await expect(page.getByText('Auto-generated fusion sprite (no fan-made one for this pair).')).toBeVisible({ timeout: 30_000 });
+  expect(asked.some((u) => u.endsWith('/autogen-fusion-sprites/master/Battlers/6/6.4.png'))).toBe(true);
+  expect(asked.some((u) => u.endsWith('/official-artwork/6.png'))).toBe(true);
+  // Typing a number outside 1–251 is explained, and so is the same Pokémon twice.
+  await page.getByRole('button', { name: 'Add a round' }).click();
+  await page.getByLabel('Round 3 Head # Pokédex number').fill('300');
+  await page.getByLabel('Round 3 Body # Pokédex number').fill('4');
+  await page.getByRole('button', { name: 'Fetch round 3 from the Pokédex' }).click();
+  await expect(page.locator('.toast', { hasText: /1 to 251/ })).toBeVisible();
+  await page.getByLabel('Round 3 Head # Pokédex number').fill('4');
+  await page.getByRole('button', { name: 'Fetch round 3 from the Pokédex' }).click();
+  await expect(page.locator('.toast', { hasText: /two different Pokémon/ })).toBeVisible();
+  await page.getByRole('button', { name: 'Remove round 3' }).click();
+  await page.getByRole('button', { name: /Add 2 rounds/ }).click();
+  await expect(page.locator('.toast', { hasText: /Made 2 quiz rounds/ })).toBeVisible({ timeout: 60_000 });
+  const p = await project(page);
+  expect(p.quiz.kind).toBe('fusion');
+  const clips = allClips(p);
+  const fusion = clips.filter((c: any) => c.name === 'Fusion');
+  expect(fusion).toHaveLength(2);
+  expect(fusion.every((c: any) => c.crisp === true)).toBe(true); // pixel art is drawn with hard edges
+  // The two originals and both names are in the video.
+  expect(clips.filter((c: any) => c.name === 'Head Pokémon')).toHaveLength(2);
+  expect(clips.filter((c: any) => c.name === 'Body Pokémon')).toHaveLength(2);
+  const names = clips.filter((c: any) => c.name === 'Names').map((c: any) => c.text.content);
+  expect(names).toEqual([`${name(6)} + ${name(3)}`, `${name(6)} + ${name(4)}`]);
+  expect(clips.filter((c: any) => c.name === 'Plus')).toHaveLength(2);
+  // Question frame, then the reveal frame.
+  const q = p.quiz.roundStarts[0];
+  await seekTo(page, q + 1 + 2);
+  await shot(page, 'fusion-question');
+  await seekTo(page, q + 1 + 5 + 1.6);
+  await shot(page, 'fusion-reveal');
+});
+
+test('guess the fusion: fill N rounds picks random pairs from Gen 1 and 2 and fetches them all', async ({ page, isMobile }) => {
+  test.skip(isMobile, 'desktop flow');
+  test.setTimeout(120_000);
+  await fakeHosts(page);
+  await page.goto('/');
+  await openQuizMaker(page, false);
+  await page.getByRole('radio', { name: 'Guess the fusion' }).click();
+  await expect(page.getByLabel('Generation', { exact: true })).toHaveCount(0); // fusions are always Gen 1 & 2
+  await expect(page.getByText('Gen 1 & 2 (#1–251)')).toBeVisible();
+  await page.getByLabel('How many rounds', { exact: true }).selectOption('4');
+  await page.getByRole('button', { name: 'Fill 4 rounds' }).click();
+  await expect(page.locator('.shiny-slot img')).toHaveCount(12, { timeout: 60_000 });
+  for (let i = 1; i <= 4; i++) {
+    const h = Number(await page.getByLabel(`Round ${i} Head # Pokédex number`).inputValue());
+    const b = Number(await page.getByLabel(`Round ${i} Body # Pokédex number`).inputValue());
+    expect(h).toBeGreaterThanOrEqual(1); expect(h).toBeLessThanOrEqual(251);
+    expect(b).toBeGreaterThanOrEqual(1); expect(b).toBeLessThanOrEqual(251);
+    expect(h).not.toBe(b);
+    await expect(page.getByLabel(`Round ${i} reveal note`)).toHaveValue(/ \+ /);
+  }
+  await page.getByRole('button', { name: /Add 4 rounds/ }).click();
+  await expect(page.locator('.toast', { hasText: /Made 4 quiz rounds/ })).toBeVisible({ timeout: 60_000 });
+  // Those pairings are remembered (as head × 1000 + body), so "skip ones I've used" leaves them out next time.
+  await page.locator('.rail').getByRole('button', { name: 'Templates', exact: true }).click();
+  await page.getByRole('button', { name: 'Make a quiz' }).click();
+  await page.getByRole('radio', { name: 'Guess the fusion' }).click();
+  await expect(page.getByText('4 fusions used')).toBeVisible();
+});
+
+test('guess the fusion: wide (YouTube) layout keeps everything on screen, and the card slides up mid-reveal', async ({ page, isMobile }) => {
+  test.skip(isMobile, 'desktop flow');
+  test.setTimeout(120_000);
+  await fakeHosts(page);
+  await page.goto('/');
+  await openQuizMaker(page, false, /^YouTube 1920/);
+  await page.getByRole('radio', { name: 'Guess the fusion' }).click();
+  await page.getByLabel('Round 1 Head # Pokédex number').fill('6');
+  await page.getByLabel('Round 1 Body # Pokédex number').fill('143');
+  await page.getByRole('button', { name: 'Fetch round 1 from the Pokédex' }).click();
+  await expect(page.locator('.shiny-slot img')).toHaveCount(3, { timeout: 30_000 });
+  await page.getByRole('button', { name: /Add 1 round/ }).click();
+  await expect(page.locator('.toast', { hasText: /Made 1 quiz round/ })).toBeVisible({ timeout: 60_000 });
+  const p = await project(page);
+  const q = p.quiz.roundStarts[0];
+  await seekTo(page, q + 1 + 2);
+  await shot(page, 'fusion-wide-question');
+  await seekTo(page, q + 1 + 5 + 0.25);
+  await shot(page, 'fusion-wide-moving');
+  await seekTo(page, q + 1 + 5 + 1.6);
+  await shot(page, 'fusion-wide-reveal');
+});
+
+test('guess the fusion: your own pictures work too (no numbers needed)', async ({ page, isMobile }) => {
+  test.skip(isMobile, 'desktop flow');
+  test.setTimeout(90_000);
+  await fakeHosts(page);
+  await page.goto('/');
+  await openQuizMaker(page, false);
+  await page.getByRole('radio', { name: 'Guess the fusion' }).click();
+  await expect(page.getByRole('button', { name: /Add \d* ?rounds? to the video/ })).toBeDisabled();
+  await page.getByLabel('Round 1 fusion file').setInputFiles('tests/fixtures/fusion-custom.png');
+  await expect(page.getByText('Your own picture.')).toBeVisible();
+  await page.getByLabel('Round 1 reveal note').fill('Pikachu + Gengar');
+  await page.getByRole('button', { name: /Add 1 round/ }).click();
+  await expect(page.locator('.toast', { hasText: /Made 1 quiz round/ })).toBeVisible({ timeout: 60_000 });
+  const clips = allClips(await project(page));
+  expect(clips.filter((c: any) => c.name === 'Fusion')).toHaveLength(1);
+  expect(clips.filter((c: any) => c.name === 'Names').map((c: any) => c.text.content)).toEqual(['Pikachu + Gengar']);
+  expect(clips.some((c: any) => c.name === 'Head Pokémon')).toBe(false);
+});
+
+test('guess the fusion: exports cleanly (no cross-site picture errors) with music and sounds on', async ({ page, isMobile }, info) => {
+  test.skip(isMobile, 'long desktop export');
+  test.setTimeout(240_000);
+  await fakeHosts(page);
+  const errors: string[] = [];
+  page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+  page.on('pageerror', (e) => errors.push(e.message));
+  await page.goto('/');
+  await openQuizMaker(page, false);
+  await page.getByRole('radio', { name: 'Guess the fusion' }).click();
+  await page.getByLabel('Round 1 Head # Pokédex number').fill('25');
+  await page.getByLabel('Round 1 Body # Pokédex number').fill('94');
+  await page.getByRole('button', { name: 'Fetch round 1 from the Pokédex' }).click();
+  await expect(page.locator('.shiny-slot img')).toHaveCount(3, { timeout: 30_000 });
+  await page.getByRole('radio', { name: 'Retro 8-Bit' }).click();
+  await page.getByRole('button', { name: /Add 1 round/ }).click();
+  await expect(page.locator('.toast', { hasText: /Made 1 quiz round/ })).toBeVisible({ timeout: 90_000 });
+  await page.getByRole('button', { name: 'Export', exact: true }).click();
+  await page.getByRole('button', { name: 'MP4', exact: true }).click();
+  await page.locator('.dialog footer .btn.primary').click();
+  const save = page.getByRole('button', { name: /Save .*\.mp4/ });
+  await expect(save).toBeVisible({ timeout: 200_000 });
+  const [d] = await Promise.all([page.waitForEvent('download'), save.click()]);
+  const out = info.outputPath('fusion.mp4');
+  await d.saveAs(out);
+  expect(fs.statSync(out).size).toBeGreaterThan(20_000);
+  expect(errors.filter((e) => /taint|cross-origin|CORS|SecurityError/i.test(e))).toEqual([]);
+  // A frame from the reveal, for the record.
+  const { execFileSync } = await import('node:child_process');
+  const png = info.outputPath('fusion-export-reveal.png');
+  execFileSync('ffmpeg', ['-v', 'error', '-y', '-ss', '10.6', '-i', out, '-frames:v', '1', png]);
+  fs.mkdirSync('test-results', { recursive: true });
+  fs.copyFileSync(png, 'test-results/fusion-export-reveal.png');
+});

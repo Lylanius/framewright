@@ -10,7 +10,7 @@ import { Dialog, PropRow, Seg } from './components/Controls';
 import { Icon } from './components/Icon';
 import { QuizPreview } from './QuizPreview';
 import { suggestFocus } from './quizFocus';
-import { blankFor, draftReady, gridCorrect, gridMarks, KINDS, ShinyRounds, type GridKind, type ShinyDraft } from './ShinyRounds';
+import { blankFor, draftReady, fusionSources, gridCorrect, gridMarks, KINDS, ShinyRounds, type GridKind, type ShinyDraft } from './ShinyRounds';
 import { GenFill, rememberUsed, type FillChoice } from './GenFill';
 import { dexRange, pickDex } from '../core/pokedex';
 import { genOf, pickDistractors, type TypeTable } from '../core/pokeTrivia';
@@ -200,6 +200,7 @@ export function QuizMaker({ onClose }: { onClose: () => void }) {
         zoomout: 'Each round needs a picture.',
         hilo: 'Each round needs two pictures and a stat where they aren’t tied — type two Pokédex numbers and tap Fetch.',
         dex: 'Each round needs four pictures and a Pokédex entry — type four Pokédex numbers and tap Fetch.',
+        fusion: 'Each round needs a fusion picture — type the Head # and Body # (1–251) and tap Fetch, or add your own.',
       };
       toast(need[opts.kind]);
       return;
@@ -213,7 +214,8 @@ export function QuizMaker({ onClose }: { onClose: () => void }) {
       if (!isShiny) for (const r of ready) picIds.push((await importFiles([r.file!]))[0]);
       // Four-picture quizzes: four pictures a round, imported in the order they're shown (A–D).
       const shinyIds: (string | undefined)[][] = [];
-      if (isShiny) for (const r of shinyOk) { const ids: (string | undefined)[] = []; for (const src of r.order) ids.push((await importFiles([r.files[src]!]))[0]); shinyIds.push(ids); }
+      // (Guess the fusion keeps its own order: the fused picture, then the head, then the body.)
+      if (isShiny) for (const r of shinyOk) { const ids: (string | undefined)[] = []; for (const src of gridKind === 'fusion' ? fusionSources(r) : r.order) ids.push((await importFiles([r.files[src]!]))[0]); shinyIds.push(ids); }
       // Guess the cry: each winner's cry becomes a local sound, mixed into the video's audio like any other clip.
       const cryIds: (string | undefined)[] = [];
       if (gridKind === 'cry') for (const r of shinyOk) cryIds.push((await importFiles([r.audio!]))[0]);
@@ -235,9 +237,10 @@ export function QuizMaker({ onClose }: { onClose: () => void }) {
         if (gridKind === 'cry') { round.audio = byId(cryIds[i]); if (!round.audio) missedCry++; }
         if (gridKind === 'dex') round.quote = r.quote.trim();
         if (gridKind === 'zoomout') { round.focus = r.focus; round.variants = undefined; }
+        if (gridKind === 'fusion') { round.correct = 0; round.variants = variants.length === 3 ? variants.slice(1) : undefined; }
         if (gridKind === 'hilo') { round.question = HILO_QUESTIONS[r.stat]; round.values = r.order.map((src) => formatStat(r.stat, r.info[src]![r.stat])); }
         return round;
-      }).filter((r) => (gridKind === 'zoomout' ? !!r.picture : r.variants!.length === KINDS[gridKind].sources.length)) : ready.map((r, i) => {
+      }).filter((r) => (gridKind === 'zoomout' || gridKind === 'fusion' ? !!r.picture : r.variants!.length === KINDS[gridKind].sources.length)) : ready.map((r, i) => {
         const answers = r.answers.map((a) => a.trim()).filter(Boolean);
         const correctText = r.answers[r.correct]?.trim();
         return { picture: byId(picIds[i])!, answers, correct: Math.max(0, answers.indexOf(correctText ?? '')), focus: r.focus, zoom: r.zoom };
@@ -283,7 +286,7 @@ export function QuizMaker({ onClose }: { onClose: () => void }) {
         <div className="quiz-preview-col">
           {settings && <QuizPreview settings={settings} opts={look} round={gridKind === 'zoomout' && isShiny ? { url: shinyShown.urls[0], answers: [], correct: 0, focus: shinyShown.focus, note: shinyShown.note.trim() || undefined } : shown} roundNumber={opts.firstRound + (isShiny ? shinyShownIndex : shownIndex)}
             shiny={isShiny && gridKind !== 'zoomout' ? {
-              urls: shinyShown.order.map((src) => shinyShown.urls[src]), correct: gridCorrect(gridKind, shinyShown), note: shinyShown.note, marks: gridKind === 'detail' ? gridMarks(shinyShown) : undefined,
+              urls: (gridKind === 'fusion' ? fusionSources(shinyShown) : shinyShown.order).map((src) => shinyShown.urls[src]), correct: gridKind === 'fusion' ? 0 : gridCorrect(gridKind, shinyShown), note: shinyShown.note, marks: gridKind === 'detail' ? gridMarks(shinyShown) : undefined,
               quote: gridKind === 'dex' ? shinyShown.quote.trim() || 'The Pokédex entry shows here, with the name hidden as _____.' : undefined,
               question: gridKind === 'hilo' ? HILO_QUESTIONS[shinyShown.stat] : undefined,
               values: gridKind === 'hilo' && shinyShown.info[0] && shinyShown.info[1] ? shinyShown.order.map((src) => formatStat(shinyShown.stat, shinyShown.info[src]![shinyShown.stat])) : undefined,
@@ -302,6 +305,7 @@ export function QuizMaker({ onClose }: { onClose: () => void }) {
               { value: 'odd', label: 'Odd one out' }, { value: 'detail', label: 'Detail detective' },
               { value: 'cry', label: 'Guess the cry' }, { value: 'zoomout', label: 'Zoom out / pixels' },
               { value: 'hilo', label: 'Higher or lower' }, { value: 'dex', label: 'Pokédex entry' },
+              { value: 'fusion', label: 'Guess the fusion' },
             ]} />
           </div>
           <label className="field"><span>Title (shown every round)</span>

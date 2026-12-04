@@ -57,3 +57,43 @@ export function pickDex(gen: number, count: number, used: Iterable<number> = [],
   for (let i = left.length - 1; i > 0; i--) { const j = Math.floor(rand() * (i + 1)); [left[i], left[j]] = [left[j], left[i]]; }
   return left.slice(0, count);
 }
+
+/* ---------------- Pokémon fusions ---------------- */
+
+/** The fusion sprites cover Pokédex numbers 1–251 (Gen 1 and 2) here. */
+export const FUSION_MAX = 251;
+/** Fan-made sprites for a pairing (the head's number, then the body's), where an artist has drawn one. */
+export const FUSION_CUSTOM_BASE = 'https://raw.githubusercontent.com/Aegide/custom-fusion-sprites/main/CustomBattlers';
+/** Auto-generated sprites: every pairing has one, so this is the fallback. */
+export const FUSION_AUTOGEN_BASE = 'https://raw.githubusercontent.com/Aegide/autogen-fusion-sprites/master/Battlers';
+export const fusionCustomUrl = (head: number, body: number): string => `${FUSION_CUSTOM_BASE}/${head}.${body}.png`;
+export const fusionAutogenUrl = (head: number, body: number): string => `${FUSION_AUTOGEN_BASE}/${head}/${head}.${body}.png`;
+/** File name for a fetched fusion picture, e.g. "Fusion 6.143.png". */
+export const fusionName = (head: number, body: number): string => `Fusion ${head}.${body}.png`;
+/** A whole number from 1 to 251, or null. */
+export function parseFusionId(s: string): number | null {
+  const n = parseDex(s);
+  return n !== null && n <= FUSION_MAX ? n : null;
+}
+/** One number that stands for a pairing, for the "already used" list: head 6 + body 143 → 6143. */
+export const fusionKey = (head: number, body: number): number => head * 1000 + body;
+
+/**
+ * Pick `count` different pairings (head ≠ body, both from 1–251), leaving out ones already used or already
+ * chosen. `rand` makes it testable. Returns fewer if there aren't enough left (practically never).
+ */
+export function pickFusionPairs(count: number, used: Iterable<number> = [], rand: () => number = Math.random): { head: number; body: number }[] {
+  const taken = new Set(used);
+  const out: { head: number; body: number }[] = [];
+  let guard = 0;
+  while (out.length < count && guard++ < count * 200 + 1000) {
+    const head = 1 + Math.floor(rand() * FUSION_MAX);
+    let body = 1 + Math.floor(rand() * (FUSION_MAX - 1));
+    if (body >= head) body++; // never the same Pokémon twice
+    const key = fusionKey(head, body);
+    if (taken.has(key)) continue;
+    taken.add(key);
+    out.push({ head, body });
+  }
+  return out;
+}
