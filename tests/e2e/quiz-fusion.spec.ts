@@ -282,7 +282,7 @@ test('guess the fusion: Fill N rounds gives up politely after 15 retries, and a 
 test('guess the fusion: when the sprite sites are blocked, it says so (with reasons) and stops after 3 pairs instead of 16', async ({ page, isMobile }) => {
   test.skip(isMobile, 'desktop flow');
   test.setTimeout(120_000);
-  const asked = await fakeHosts(page, { fusion: () => 'abort' }); // every request to the sprite sites fails outright
+  const asked = await fakeHosts(page, { fusion: () => 'abort', helper: 'abort' }); // every request to the sprite sites (and the helper) fails outright
   await openFusion(page);
   await page.getByLabel('How many rounds', { exact: true }).selectOption('1');
   await page.getByRole('button', { name: 'Fill 1 round' }).click();
@@ -293,4 +293,27 @@ test('guess the fusion: when the sprite sites are blocked, it says so (with reas
   await expect(toast).toContainText('GitLab: couldn’t be reached');
   const pairs = new Set(asked.filter((u) => u.startsWith(`${DO}/custom/`)).map((u) => u.split('/').pop()));
   expect(pairs.size).toBe(3);
+});
+
+test('guess the fusion: a site that shows pictures but won’t let the app copy them is handled by the image helper (and the tick-box turns that off)', async ({ page, isMobile }) => {
+  test.skip(isMobile, 'desktop flow');
+  test.setTimeout(120_000);
+  // Every direct request to the sprite sites fails (what a missing cross-site permission looks like); the helper works.
+  const asked = await fakeHosts(page, { fusion: () => 'abort' });
+  await openFusion(page);
+  await fetchOne(page, '6', '143');
+  await expect(page.getByText(/Fan-made fusion sprite\. Loaded through the image helper\./)).toBeVisible({ timeout: 30_000 });
+  const helperAsks = asked.filter((u) => u.startsWith('https://wsrv.nl/'));
+  expect(helperAsks).toEqual([`https://wsrv.nl/?url=${encodeURIComponent(`${DO}/custom/6.143.png`)}&output=png`]); // only the public sprite address, once
+  await expect(page.locator('.shiny-slot img')).toHaveCount(3);
+  // Fill N rounds works through it too.
+  await page.getByLabel('How many rounds', { exact: true }).selectOption('2');
+  await page.getByRole('button', { name: 'Fill 2 rounds' }).click();
+  await expect(page.locator('.shiny-slot img')).toHaveCount(6, { timeout: 60_000 });
+  // Switch the helper off: the same blocked sites now give a plain, specific error.
+  await page.getByLabel('Use the image helper if a sprite site blocks direct loading').uncheck();
+  asked.length = 0;
+  await fetchOne(page, '7', '8');
+  await expect(page.locator('.toast', { hasText: /Couldn’t get a fusion picture for #7 \+ #8 — fan-made: couldn’t be reached/ })).toBeVisible();
+  expect(asked.some((u) => u.startsWith('https://wsrv.nl/'))).toBe(false);
 });

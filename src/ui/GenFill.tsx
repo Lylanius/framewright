@@ -11,6 +11,7 @@ import { dexRange, FUSION_MAX, GENERATIONS } from '../core/pokedex';
 import type { QuizKind } from '../core/quiz';
 import { prefs } from '../storage/db';
 import { Icon } from './components/Icon';
+import { helperOn, setHelperOn } from './fusionFetch';
 
 type Used = Partial<Record<QuizKind, number[]>>;
 const KEY = 'quizUsedDex';
@@ -88,6 +89,7 @@ export function GenFill({ kind, onFill, busy }: { kind: QuizKind; onFill: (c: Fi
   const [backup, setBackup] = useState(false);
   const [pasted, setPasted] = useState('');
   const [note, setNote] = useState('');
+  const [helper, setHelper] = useState(helperOn);
   useEffect(() => { keepStorage(); }, []);
   const per = PER[kind];
   const skipSet = new Set(skip ? used : []);
@@ -141,6 +143,12 @@ export function GenFill({ kind, onFill, busy }: { kind: QuizKind; onFill: (c: Fi
         </div>
       )}
       {HINT[kind] && <small className="faint">{HINT[kind]}</small>}
+      {kind === 'fusion' && (
+        <label className="row" style={{ gap: 6, alignItems: 'flex-start' }}>
+          <input type="checkbox" checked={helper} onChange={() => { setHelper(!helper); setHelperOn(!helper); }} aria-label="Use the image helper if a sprite site blocks direct loading" />
+          <span>If a sprite site won’t let the app copy its pictures, use the free wsrv.nl image helper <small className="faint">(only the public sprite address is sent — never your own pictures or videos)</small></span>
+        </label>
+      )}
       <button className="btn sm primary" disabled={busy || left < per} onClick={fill}>
         <Icon name="download" size={13} />{busy ? 'Filling…' : left < per ? 'None left — reset or pick another gen' : `Fill ${count} round${count === 1 ? '' : 's'}`}
       </button>

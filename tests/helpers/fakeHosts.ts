@@ -21,7 +21,8 @@ export type FusionRule = (head: number, body: number, via: 'custom' | 'generated
 /** Default: a fan-made sprite exists only for some pairings; the generated one exists for all. */
 export const defaultFusionRule: FusionRule = (h, b, via) => (via === 'custom' ? (hasFanSprite(h, b) ? 'ok' : 'missing') : 'ok');
 
-export async function fakeHosts(page: Page, opts: { fusion?: FusionRule } = {}) {
+/** `helper`: what the wsrv.nl image helper does when asked for a sprite (default: sends the picture). */
+export async function fakeHosts(page: Page, opts: { fusion?: FusionRule; helper?: 'ok' | 'abort' } = {}) {
   const asked: string[] = [];
   const rule = opts.fusion ?? defaultFusionRule;
   const seen = new Map<string, number>();
@@ -40,6 +41,12 @@ export async function fakeHosts(page: Page, opts: { fusion?: FusionRule } = {}) 
   };
   await page.route(/^https:\/\/ifd-spaces\.sfo2\.cdn\.digitaloceanspaces\.com\/custom\//, sprite('custom'));
   await page.route(/^https:\/\/ifd-spaces\.sfo2\.cdn\.digitaloceanspaces\.com\/generated\//, sprite('generated'));
+  await page.route(/^https:\/\/wsrv\.nl\//, async (route) => {
+    const url = route.request().url();
+    asked.push(url);
+    if (opts.helper === 'abort') return route.abort('failed');
+    return route.fulfill({ status: 200, path: f('fusion-custom.png'), headers: { 'content-type': 'image/png', ...CORS } });
+  });
   await page.route(/^https:\/\/gitlab\.com\/pokemoninfinitefusion\/customsprites\//, sprite('gitlab'));
   await page.route('https://raw.githubusercontent.com/**', async (route) => {
     const url = route.request().url();

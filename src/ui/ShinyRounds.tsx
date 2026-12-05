@@ -131,6 +131,8 @@ export interface ShinyDraft {
   focus?: { x: number; y: number };
   /** Guess the fusion: which source the fused picture came from. */
   via?: FusionSource;
+  /** Guess the fusion: the picture only loaded through the image helper (the sprite site doesn't allow direct loading). */
+  helper?: boolean;
 }
 let seq = 1;
 export function shuffled(n = 4): number[] {
@@ -262,7 +264,7 @@ export function ShinyRounds({ kind = 'shiny', rounds, setRounds, firstRound, onA
     if ((kind === 'shiny' && src < 2) || (kind === 'detail' && src === 0)) await makeAuto(r.id, { files: { [src]: f } });
     if (kind === 'fake' && src === 0) patch(r.id, (x) => ({ ...x, base: null }));
     if (kind === 'zoomout') void focusOn(r.id, f);
-    if (kind === 'fusion' && src === 0) patch(r.id, (x) => ({ ...x, via: undefined }));
+    if (kind === 'fusion' && src === 0) patch(r.id, (x) => ({ ...x, via: undefined, helper: undefined }));
   };
 
   /** Guess the fusion: the fused picture, both originals' official pictures and both names, from the two numbers typed. */
@@ -281,7 +283,7 @@ export function ShinyRounds({ kind = 'shiny', rounds, setRounds, firstRound, onA
     try {
       const [fusion, headArt, bodyArt, headName, bodyName] = await Promise.all([fetchFusion(head, body), fetchArtwork(head), fetchArtwork(body), species(head), species(body)]);
       setFiles(r.id, { 0: fusion.file, 1: headArt, 2: bodyArt }, false);
-      patch(r.id, (x) => ({ ...x, via: fusion.via, note: `${headName.name} + ${bodyName.name}`, fetched: [...new Set([...x.fetched, fusionKey(head, body)])] }));
+      patch(r.id, (x) => ({ ...x, via: fusion.via, helper: fusion.helper, note: `${headName.name} + ${bodyName.name}`, fetched: [...new Set([...x.fetched, fusionKey(head, body)])] }));
     } finally { setBusy(r.id, false); }
   };
 
@@ -501,7 +503,7 @@ export function ShinyRounds({ kind = 'shiny', rounds, setRounds, firstRound, onA
               {r.info[0] && r.info[1] && <small className="faint">{formatStat(r.stat, r.info[0][r.stat])} vs {formatStat(r.stat, r.info[1][r.stat])}{r.info[0][r.stat] === r.info[1][r.stat] ? ' — tied! pick another stat' : ''}</small>}
             </div>
           )}
-          {kind === 'fusion' && r.files[0] && <small className="faint" role="status">{r.via === 'custom' ? 'Fan-made fusion sprite.' : r.via === 'generated' ? 'Auto-generated fusion sprite (no fan-made one for this pair).' : r.via === 'gitlab' ? 'Fan-made fusion sprite (from the backup source).' : 'Your own picture.'}</small>}
+          {kind === 'fusion' && r.files[0] && <small className="faint" role="status">{r.via === 'custom' ? 'Fan-made fusion sprite.' : r.via === 'generated' ? 'Auto-generated fusion sprite (no fan-made one for this pair).' : r.via === 'gitlab' ? 'Fan-made fusion sprite (from the backup source).' : 'Your own picture.'}{r.helper ? ' Loaded through the image helper.' : ''}</small>}
           {kind !== 'hilo' && <input className="input" maxLength={kind === 'fusion' ? 40 : 32} value={r.note} placeholder={spec.note} aria-label={`Round ${i + 1} reveal note`}
             onChange={(e) => { const v = e.target.value; patch(r.id, (x) => ({ ...x, note: v })); }} />}
           <small className="faint">{spec.help}{kind === 'zoomout' || kind === 'hilo' || kind === 'fusion' ? '' : ' The letters are shuffled; tap Shuffle for a different order.'}</small>

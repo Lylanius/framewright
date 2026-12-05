@@ -9,7 +9,7 @@ import {
   type QuizOptions, type QuizRound,
 } from '../../src/core/quiz';
 import type { Clip, MediaItem } from '../../src/core/types';
-import { downloadFusion, fetchAsBlob, fetchFusion, FusionError, loadSprite, type BlobTry, type SpriteLoaders } from '../../src/ui/fusionFetch';
+import { downloadFusion, fetchAsBlob, fetchFusion, FusionError, helperUrl, loadSprite, WHY, type BlobTry, type SpriteLoaders } from '../../src/ui/fusionFetch';
 
 const pic = (i: number, w = 288, h = 288): MediaItem => ({ id: `p${i}`, name: `p${i}`, kind: 'image', mimeType: 'image/png', size: 0, duration: 0, width: w, height: h, hasAudio: false, fingerprint: `p${i}`, importedAt: 0 });
 const proj = (w = 1080, h = 1920) => createProject('t', { width: w, height: h, fps: 30, background: '#000', sampleRate: 48000 });
@@ -213,7 +213,7 @@ describe('fetching a fusion picture', () => {
 
   it('uses the fan-made sprite when there is one, and asks for nothing else', async () => {
     const calls = stub(() => new Response(png(), { status: 200 }));
-    const got = await downloadFusion(1, 2, viaBlobOnly(1, 2));
+    const got = await downloadFusion(1, 2, viaBlobOnly(1, 2), false);
     expect(got.via).toBe('custom');
     expect(got.file.name).toBe('Fusion 1.2.png');
     expect(got.file.type).toBe('image/png');
@@ -221,19 +221,19 @@ describe('fetching a fusion picture', () => {
   });
   it('goes to the second source when the first has no such picture, then to the third', async () => {
     let calls = stub((u) => (u.includes('/custom/') ? new Response('404: Not Found', { status: 404 }) : new Response(png(), { status: 200 })));
-    expect((await downloadFusion(3, 4, viaBlobOnly(3, 4))).via).toBe('generated');
+    expect((await downloadFusion(3, 4, viaBlobOnly(3, 4), false)).via).toBe('generated');
     expect(calls).toEqual([urls(3, 4)[0], urls(3, 4)[1]]);
     calls = stub((u) => (u.includes('digitaloceanspaces') ? new Response('404', { status: 404 }) : new Response(png(), { status: 200 })));
-    expect((await downloadFusion(5, 6, viaBlobOnly(5, 6))).via).toBe('gitlab');
+    expect((await downloadFusion(5, 6, viaBlobOnly(5, 6), false)).via).toBe('gitlab');
     expect(calls).toEqual(urls(5, 6));
   });
   it('treats a failed request or a server error like a missing picture and moves on', async () => {
     stub((u) => (u.includes('/custom/') ? 'throw' : u.includes('/generated/') ? new Response('oops', { status: 500 }) : new Response(png(), { status: 200 })));
-    expect((await downloadFusion(7, 8, viaBlobOnly(7, 8))).via).toBe('gitlab');
+    expect((await downloadFusion(7, 8, viaBlobOnly(7, 8), false)).via).toBe('gitlab');
   });
   it('does not accept something that isn’t a picture', async () => {
     stub((u) => (u.includes('/custom/') ? new Response('<html>sign in</html>', { status: 200 }) : new Response(png(), { status: 200 })));
-    expect((await downloadFusion(7, 9, viaBlobOnly())).via).toBe('generated');
+    expect((await downloadFusion(7, 9, viaBlobOnly(), false)).via).toBe('generated');
   });
   it('explains plainly when none of the three has it, and lets you try again later', async () => {
     stub(() => new Response('nope', { status: 404 }));
@@ -279,13 +279,13 @@ describe('fetching a fusion picture', () => {
         blob: async (u) => { log.push(`blob ${u}`); return u.includes('/custom/') ? { failed: true, why: 'x' } : { blob: pngBlob() }; },
         image: async (u) => { log.push(`image ${u}`); return null; },
       };
-      const got = await downloadFusion(20, 21, loaders);
+      const got = await downloadFusion(20, 21, loaders, false);
       expect(got.via).toBe('generated');
       expect(log).toEqual([`blob ${urls(20, 21)[0]}`, `image ${urls(20, 21)[0]}`, `blob ${urls(20, 21)[1]}`]);
     });
     it('uses the picture the image element produced when only that way works', async () => {
       const { loaders } = make({ failed: true, why: 'x' }, pngBlob());
-      const got = await downloadFusion(22, 23, loaders);
+      const got = await downloadFusion(22, 23, loaders, false);
       expect(got.via).toBe('custom');
       expect(got.file.size).toBe(pngBlob().size);
     });
@@ -294,16 +294,56 @@ describe('fetching a fusion picture', () => {
   describe('saying why when nothing loads', () => {
     it('names what happened at each source, and says “blocked” only when it wasn’t a plain not-found', async () => {
       const blockedOnes: SpriteLoaders = { blob: async () => ({ failed: true, why: 'couldn’t be reached' }), image: noImage };
-      const err = (await downloadFusion(164, 199, blockedOnes).catch((e) => e)) as FusionError;
+      const err = (await downloadFusion(164, 199, blockedOnes, false).catch((e) => e)) as FusionError;
       expect(err).toBeInstanceOf(FusionError);
       expect(err.message).toBe('Couldn’t get a fusion picture for #164 + #199 — fan-made: couldn’t be reached; generated: couldn’t be reached; GitLab: couldn’t be reached.');
       expect(err.blocked).toBe(true);
       const missingOnes: SpriteLoaders = { blob: async () => ({ missing: true }), image: noImage };
-      expect(((await downloadFusion(1, 2, missingOnes).catch((e) => e)) as FusionError).blocked).toBe(false);
+      expect(((await downloadFusion(1, 2, missingOnes, false).catch((e) => e)) as FusionError).blocked).toBe(false);
       const mixed: SpriteLoaders = { blob: async (u) => (u.includes('gitlab') ? { failed: true, why: 'server error 500' } : { missing: true }), image: noImage };
-      const m = (await downloadFusion(1, 2, mixed).catch((e) => e)) as FusionError;
+      const m = (await downloadFusion(1, 2, mixed, false).catch((e) => e)) as FusionError;
       expect(m.message).toMatch(/fan-made: not found; generated: not found; GitLab: server error 500\./);
       expect(m.blocked).toBe(true);
+    });
+  });
+
+  describe('the image helper (for sites that show a picture but won’t let an app copy it)', () => {
+    const blocked = (log: string[], helperReply: BlobTry): SpriteLoaders => ({
+      blob: async (u) => { log.push(u); return u.startsWith('https://wsrv.nl/') ? helperReply : { failed: true, why: WHY.unreachable }; },
+      image: async () => null,
+    });
+    it('asks the helper for the same public address, only after the direct ways fail', async () => {
+      const log: string[] = [];
+      const got = await loadSprite(urls(6, 143)[0], blocked(log, { blob: pngBlob() }), true);
+      expect(got).toMatchObject({ helper: true });
+      expect(log).toEqual([urls(6, 143)[0], helperUrl(urls(6, 143)[0])]);
+      expect(helperUrl('https://x.test/a b.png')).toBe('https://wsrv.nl/?url=https%3A%2F%2Fx.test%2Fa%20b.png&output=png');
+    });
+    it('is not used when it is switched off, when the direct way works, or when the site says “not found”', async () => {
+      let log: string[] = [];
+      expect(await loadSprite('u', blocked(log, { blob: pngBlob() }), false)).toMatchObject({ missing: false });
+      expect(log).toEqual(['u']);
+      log = [];
+      const direct: SpriteLoaders = { blob: async (u) => { log.push(u); return { blob: pngBlob() }; }, image: async () => null };
+      expect(await loadSprite('u', direct, true)).not.toHaveProperty('helper');
+      expect(log).toEqual(['u']);
+      log = [];
+      const gone: SpriteLoaders = { blob: async (u) => { log.push(u); return { missing: true }; }, image: async () => null };
+      expect(await loadSprite('u', gone, true)).toMatchObject({ missing: true });
+      expect(log).toEqual(['u']);
+    });
+    it('gives a picture for the whole pairing, marked as coming through the helper, from the first source that has it', async () => {
+      const log: string[] = [];
+      const got = await downloadFusion(6, 143, blocked(log, { blob: pngBlob() }), true);
+      expect(got.via).toBe('custom');
+      expect(got.helper).toBe(true);
+      expect(got.file.name).toBe('Fusion 6.143.png');
+    });
+    it('still explains when the helper can’t get it either', async () => {
+      const log: string[] = [];
+      const err = (await downloadFusion(6, 143, blocked(log, { failed: true, why: 'x' }), true).catch((e) => e)) as FusionError;
+      expect(err.blocked).toBe(true);
+      expect(err.message).toMatch(/fan-made: couldn’t be reached/);
     });
   });
 });

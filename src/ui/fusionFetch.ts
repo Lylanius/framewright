@@ -8,13 +8,24 @@
  *   3. the Infinite Fusion fan-sprite repository, as a last resort.
  * Each address is loaded as plain bytes first (a Blob). If that fails — a blocked or odd response, not a plain
  * "no such picture" — it is loaded again through an <img crossOrigin="anonymous"> and redrawn onto a canvas, which
- * works in some cases the first way doesn't. Either way the result is a File, so the preview and the MP4/WebM
+ * works in some cases the first way doesn't. Some sprite sites show their pictures to a web page but won't let an app
+ * copy them (no cross-site permission); for those, as a last resort, the same public address is asked for through the
+ * free wsrv.nl image helper, which does allow it (switch it off with the tick-box under Fill rounds). Only the public
+ * sprite address is ever sent to the helper — never anything of yours. Either way the result is a File, so the preview and the MP4/WebM
  * export only ever see local data: the canvas can never be "tainted" by another website's picture.
  */
 import { fusionName, fusionUrls } from '../core/pokedex';
+import { prefs } from '../storage/db';
 
 export type FusionSource = 'custom' | 'generated' | 'gitlab';
-export interface FusionPicture { file: File; via: FusionSource }
+export interface FusionPicture { file: File; via: FusionSource; /** True if only the image helper could get it. */ helper?: boolean }
+
+/** The free image helper: it fetches a public picture and hands it back with the cross-site permission the original lacks. */
+export const helperUrl = (url: string): string => `https://wsrv.nl/?url=${encodeURIComponent(url)}&output=png`;
+const HELPER_KEY = 'fusionHelper';
+/** Whether the image helper may be used when a sprite site blocks direct loading (on unless switched off). */
+export const helperOn = (): boolean => prefs.get<boolean>(HELPER_KEY, true);
+export const setHelperOn = (on: boolean): void => prefs.set(HELPER_KEY, on);
 
 /** Plain-words reasons a source didn't give a picture. */
 export const WHY = {
@@ -91,25 +102,34 @@ export interface SpriteLoaders { blob: (url: string) => Promise<BlobTry>; image:
 const LOADERS: SpriteLoaders = { blob: fetchAsBlob, image: fetchAsImage };
 
 /** What loading one address gave: the picture, or why not (`missing` = the site says it has no such picture). */
-export type SpriteResult = { blob: Blob } | { why: string; missing: boolean };
+export type SpriteResult = { blob: Blob; helper?: boolean } | { why: string; missing: boolean };
 
-/** One address: as bytes first; if that fails (not if the picture simply isn't there), as an image. */
-export async function loadSprite(url: string, loaders: SpriteLoaders = LOADERS): Promise<SpriteResult> {
+/**
+ * One address: as bytes first; if that fails (not if the picture simply isn't there), as an image; and, if allowed,
+ * as a last resort, through the image helper.
+ */
+export async function loadSprite(url: string, loaders: SpriteLoaders = LOADERS, useHelper = false): Promise<SpriteResult> {
   const first = await loaders.blob(url);
   if ('blob' in first) return { blob: first.blob };
   if ('missing' in first) return { why: WHY.missing, missing: true };
   const viaImage = await loaders.image(url);
-  return viaImage ? { blob: viaImage } : { why: first.why, missing: false };
+  if (viaImage) return { blob: viaImage };
+  if (useHelper) {
+    const viaHelper = await loaders.blob(helperUrl(url));
+    if ('blob' in viaHelper) return { blob: viaHelper.blob, helper: true };
+    if ('missing' in viaHelper) return { why: WHY.missing, missing: true }; // the helper couldn't find it either
+  }
+  return { why: first.why, missing: false };
 }
 
 /** Try every source for a pairing in order; the first picture that loads wins. If none does, the error says why for each. */
-export async function downloadFusion(head: number, body: number, loaders: SpriteLoaders = LOADERS): Promise<FusionPicture> {
+export async function downloadFusion(head: number, body: number, loaders: SpriteLoaders = LOADERS, useHelper = helperOn()): Promise<FusionPicture> {
   const name = fusionName(head, body);
   const notes: string[] = [];
   let blocked = false;
   for (const { via, url } of fusionUrls(head, body)) {
-    const got = await loadSprite(url, loaders);
-    if ('blob' in got) return { file: new File([got.blob], name, { type: 'image/png' }), via };
+    const got = await loadSprite(url, loaders, useHelper);
+    if ('blob' in got) return { file: new File([got.blob], name, { type: 'image/png' }), via, helper: got.helper };
     notes.push(`${SOURCE_LABEL[via]}: ${got.why}`);
     if (!got.missing) blocked = true;
   }
