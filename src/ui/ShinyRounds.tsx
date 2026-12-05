@@ -14,7 +14,7 @@
  * worked out from PokéAPI's data.
  */
 import { useRef, useState } from 'react';
-import { fusionKey, parseDex, parseFusionId, pickDex, pickFusionPairs } from '../core/pokedex';
+import { FUSION_RETRIES, fusionKey, parseDex, parseFusionId, pickDex, pickFusionPairs } from '../core/pokedex';
 import { planOddRounds } from '../core/pokeTrivia';
 import { formatStat, HILO_QUESTIONS, HILO_STATS, higherOf, pickStat, type HiloStat, type HiloValues } from '../core/pokeExtras';
 import type { MarkBox } from '../core/quiz';
@@ -129,7 +129,7 @@ export interface ShinyDraft {
   info: (HiloValues | null)[];
   /** Zoom-out: the solid spot the zoom starts on (0..1 of the picture). */
   focus?: { x: number; y: number };
-  /** Guess the fusion: which collection the fused picture came from (a fan-made one or the auto-generated one). */
+  /** Guess the fusion: which source the fused picture came from. */
   via?: FusionSource;
 }
 let seq = 1;
@@ -272,12 +272,35 @@ export function ShinyRounds({ kind = 'shiny', rounds, setRounds, firstRound, onA
     const head = parseFusionId(h), body = parseFusionId(b);
     if (head === null || body === null) { onError(`Fusions use Pokédex numbers from 1 to 251 — “${(head === null ? h : b).trim()}” isn’t one of those.`); return; }
     if (head === body) { onError(`Pick two different Pokémon for round ${i + 1} — a Pokémon can’t be fused with itself.`); return; }
+    try { await loadFusionInto(r, head, body); } catch (e) { onError((e as Error).message); }
+  };
+
+  /** Fetch one pairing into a round: the fused picture, both originals and both names. Throws (and changes nothing) if any of it won't load. */
+  const loadFusionInto = async (r: ShinyDraft, head: number, body: number) => {
     setBusy(r.id, true);
     try {
       const [fusion, headArt, bodyArt, headName, bodyName] = await Promise.all([fetchFusion(head, body), fetchArtwork(head), fetchArtwork(body), species(head), species(body)]);
       setFiles(r.id, { 0: fusion.file, 1: headArt, 2: bodyArt }, false);
       patch(r.id, (x) => ({ ...x, via: fusion.via, note: `${headName.name} + ${bodyName.name}`, fetched: [...new Set([...x.fetched, fusionKey(head, body)])] }));
-    } catch (e) { onError((e as Error).message); } finally { setBusy(r.id, false); }
+    } finally { setBusy(r.id, false); }
+  };
+
+  /**
+   * "Fill N rounds" for fusions: if a random pair's pictures won't load, quietly swap in a new random Gen 1–2 pair
+   * (never one already tried or already in a round) — up to FUSION_RETRIES times per round — instead of showing an error.
+   */
+  const fetchFusionWithRetries = async (r: ShinyDraft, i: number, taken: Set<number>) => {
+    let head = Number(r.dex[0]), body = Number(r.dex[1]), lastError = '';
+    for (let retry = 0; ; retry++) {
+      taken.add(fusionKey(head, body));
+      try { await loadFusionInto(r, head, body); return; } catch (e) { lastError = (e as Error).message; }
+      if (retry >= FUSION_RETRIES || (typeof navigator !== 'undefined' && navigator.onLine === false)) break;
+      const [next] = pickFusionPairs(1, taken);
+      if (!next) break;
+      head = next.head; body = next.body;
+      patch(r.id, (x) => ({ ...x, dex: [String(head), String(body)] }));
+    }
+    onError(`Round ${i + 1}: couldn’t load a fusion picture, even after trying other pairs. ${lastError}`);
   };
 
   /** Fill pictures in from the Pokédex numbers typed for a round. */
@@ -357,7 +380,7 @@ export function ShinyRounds({ kind = 'shiny', rounds, setRounds, firstRound, onA
   };
 
   /** Make rounds from Pokédex numbers (one list per round, with an optional reveal note) and fetch them all. */
-  const fill = async (lists: { nums: number[]; note?: string }[]) => {
+  const fill = async (lists: { nums: number[]; note?: string }[], fetchOne: (r: ShinyDraft, i: number) => Promise<void> = fetchDex) => {
     if (!lists.length) return;
     const fresh = lists.map(({ nums, note }) => ({ ...blankFor(kind, nums.map(String)), note: note ?? '' }));
     // Replace the round(s) still empty; keep any you've started.
@@ -365,7 +388,7 @@ export function ShinyRounds({ kind = 'shiny', rounds, setRounds, firstRound, onA
     latest.current = [...latest.current.filter((r) => !isEmpty(r)), ...fresh];
     setFilling(true);
     try {
-      for (const [k, r] of fresh.entries()) await fetchDex(r, latest.current.indexOf(r) >= 0 ? latest.current.indexOf(r) : k);
+      for (const [k, r] of fresh.entries()) await fetchOne(r, latest.current.indexOf(r) >= 0 ? latest.current.indexOf(r) : k);
     } finally { setFilling(false); }
   };
 
@@ -392,7 +415,8 @@ export function ShinyRounds({ kind = 'shiny', rounds, setRounds, firstRound, onA
       // Random pairs from Gen 1 and 2 (#1–251), leaving out pairings already used in videos.
       const pairs = pickFusionPairs(c.count, c.skip);
       if (!pairs.length) { onError('No fusions left. Tap Reset to reuse them.'); return; }
-      await fill(pairs.map((p) => ({ nums: [p.head, p.body] })));
+      const taken = new Set([...c.skip, ...pairs.map((p) => fusionKey(p.head, p.body))]);
+      await fill(pairs.map((p) => ({ nums: [p.head, p.body] })), (r, i) => { onActive(r.id); return fetchFusionWithRetries(r, i, taken); });
       return;
     }
     const per = kind === 'fake' || kind === 'cry' || kind === 'dex' ? 4 : kind === 'hilo' ? 2 : 1;
@@ -473,7 +497,7 @@ export function ShinyRounds({ kind = 'shiny', rounds, setRounds, firstRound, onA
               {r.info[0] && r.info[1] && <small className="faint">{formatStat(r.stat, r.info[0][r.stat])} vs {formatStat(r.stat, r.info[1][r.stat])}{r.info[0][r.stat] === r.info[1][r.stat] ? ' — tied! pick another stat' : ''}</small>}
             </div>
           )}
-          {kind === 'fusion' && r.files[0] && <small className="faint" role="status">{r.via === 'custom' ? 'Fan-made fusion sprite.' : r.via === 'autogen' ? 'Auto-generated fusion sprite (no fan-made one for this pair).' : 'Your own picture.'}</small>}
+          {kind === 'fusion' && r.files[0] && <small className="faint" role="status">{r.via === 'custom' ? 'Fan-made fusion sprite.' : r.via === 'generated' ? 'Auto-generated fusion sprite (no fan-made one for this pair).' : r.via === 'gitlab' ? 'Fan-made fusion sprite (from the backup source).' : 'Your own picture.'}</small>}
           {kind !== 'hilo' && <input className="input" maxLength={kind === 'fusion' ? 40 : 32} value={r.note} placeholder={spec.note} aria-label={`Round ${i + 1} reveal note`}
             onChange={(e) => { const v = e.target.value; patch(r.id, (x) => ({ ...x, note: v })); }} />}
           <small className="faint">{spec.help}{kind === 'zoomout' || kind === 'hilo' || kind === 'fusion' ? '' : ' The letters are shuffled; tap Shuffle for a different order.'}</small>

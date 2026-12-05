@@ -1,17 +1,24 @@
 /**
  * Download a Pokémon fusion picture and turn it into an ordinary local file.
  *
- * Checks the configured URLs first, then falls back to active Infinite Fusion CDN mirrors
- * so missing/moved repositories never break round generation.
+ * Fusion pictures are asked for from three public sprite collections, in this order, until one loads
+ * (only the two Pokédex numbers are ever sent; see FUSION_SPRITE_SOURCES in core/pokedex):
+ *   1. the fan-made sprite, where an artist has drawn that pairing,
+ *   2. the auto-generated sprite, which exists for every pairing,
+ *   3. the Infinite Fusion fan-sprite repository, as a last resort.
+ * Each address is loaded as plain bytes first (a Blob). If that fails — a blocked or odd response, not a plain
+ * "no such picture" — it is loaded again through an <img crossOrigin="anonymous"> and redrawn onto a canvas, which
+ * works in some cases the first way doesn't. Either way the result is a File, so the preview and the MP4/WebM
+ * export only ever see local data: the canvas can never be "tainted" by another website's picture.
  */
-import { fusionAutogenUrl, fusionCustomUrl, fusionName } from '../core/pokedex';
+import { fusionName, fusionUrls } from '../core/pokedex';
 
-export type FusionSource = 'custom' | 'autogen';
+export type FusionSource = 'custom' | 'generated' | 'gitlab';
 export interface FusionPicture { file: File; via: FusionSource }
 
 export class FusionError extends Error {}
 
-const cache = new Map<string, Promise<FusionPicture>>();
+const TIMEOUT = 20_000;
 
 /** Is this really a PNG? (A broken link or a sign-in page must never end up as a "picture".) */
 async function isPng(blob: Blob): Promise<boolean> {
@@ -20,105 +27,83 @@ async function isPng(blob: Blob): Promise<boolean> {
   return [0x89, 0x50, 0x4e, 0x47].every((b, i) => head[i] === b);
 }
 
-/** Fallback: draw an <img> with crossOrigin="anonymous" onto an offscreen canvas to get a local PNG Blob. */
-function grabViaImage(url: string): Promise<Blob | null> {
+/** What happened when a picture was asked for as bytes: it came, it isn't there (404/410), or something went wrong. */
+export type BlobTry = { blob: Blob } | { missing: true } | { failed: true };
+
+/** Way 1: ask for the bytes. */
+export async function fetchAsBlob(url: string): Promise<BlobTry> {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), TIMEOUT);
+  try {
+    const res = await fetch(url, { mode: 'cors', credentials: 'omit', referrerPolicy: 'no-referrer', signal: ctl.signal });
+    if (res.status === 404 || res.status === 410) return { missing: true };
+    if (!res.ok) return { failed: true };
+    const blob = await res.blob();
+    return (await isPng(blob)) ? { blob } : { failed: true };
+  } catch {
+    return { failed: true };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Way 2: load it as an image (anonymous cross-origin request, so the canvas stays clean) and redraw it as a PNG. */
+export function fetchAsImage(url: string): Promise<Blob | null> {
   return new Promise((resolve) => {
     const img = new Image();
+    let done = false;
+    const finish = (b: Blob | null) => { if (done) return; done = true; clearTimeout(timer); img.onload = img.onerror = null; resolve(b); };
+    const timer = setTimeout(() => finish(null), TIMEOUT);
     img.crossOrigin = 'anonymous';
-    const timer = setTimeout(() => {
-      img.src = '';
-      resolve(null);
-    }, 12_000);
-
+    img.referrerPolicy = 'no-referrer';
+    img.decoding = 'async';
+    img.onerror = () => finish(null);
     img.onload = () => {
-      clearTimeout(timer);
       try {
-        const canvas = document.createElement('canvas');
-        canvas.width = img.naturalWidth || 288;
-        canvas.height = img.naturalHeight || 288;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) return resolve(null);
+        const w = img.naturalWidth, h = img.naturalHeight;
+        if (!w || !h) return finish(null);
+        const c = document.createElement('canvas');
+        c.width = w; c.height = h;
+        const ctx = c.getContext('2d');
+        if (!ctx) return finish(null);
+        ctx.imageSmoothingEnabled = false;
         ctx.drawImage(img, 0, 0);
-        canvas.toBlob((blob) => resolve(blob), 'image/png');
-      } catch {
-        resolve(null);
-      }
+        c.toBlob((b) => finish(b && b.size > 8 ? b : null), 'image/png');
+      } catch { finish(null); } // a tainted canvas can't be read back
     };
-
-    img.onerror = () => {
-      clearTimeout(timer);
-      resolve(null);
-    };
-
     img.src = url;
   });
 }
 
-async function grab(url: string): Promise<Blob | null> {
-  const ctl = new AbortController();
-  const timer = setTimeout(() => ctl.abort(), 12_000);
-  try {
-    const res = await fetch(url, {
-      mode: 'cors',
-      credentials: 'omit',
-      referrerPolicy: 'no-referrer',
-      signal: ctl.signal,
-    });
-    if (res.ok) {
-      const blob = await res.blob();
-      if (await isPng(blob)) return blob;
-    }
-  } catch {
-    // Fall through to Image fallback
-  } finally {
-    clearTimeout(timer);
-  }
+export interface SpriteLoaders { blob: (url: string) => Promise<BlobTry>; image: (url: string) => Promise<Blob | null> }
+const LOADERS: SpriteLoaders = { blob: fetchAsBlob, image: fetchAsImage };
 
-  return grabViaImage(url);
+/** One address: as bytes first; if that fails (not if the picture simply isn't there), as an image. Null if neither works. */
+export async function loadSprite(url: string, loaders: SpriteLoaders = LOADERS): Promise<Blob | null> {
+  const first = await loaders.blob(url);
+  if ('blob' in first) return first.blob;
+  if ('missing' in first) return null;
+  return loaders.image(url);
 }
 
-async function download(head: number, body: number): Promise<FusionPicture> {
+/** Try every source for a pairing in order; the first picture that loads wins. */
+export async function downloadFusion(head: number, body: number, loaders: SpriteLoaders = LOADERS): Promise<FusionPicture> {
   const name = fusionName(head, body);
-
-  // 1. Try custom fan-made sprites (configured URL + active CDN mirrors)
-  const customUrls = [
-    fusionCustomUrl(head, body),
-    `https://ifd-spaces.sfo2.cdn.digitaloceanspaces.com/custom/${head}.${body}.png`,
-    `https://fusioncalc.com/wp-content/themes/twentytwentyone/pokemon/custom-fusion-sprites-main/CustomBattlers/${head}.${body}.png`,
-  ];
-
-  for (const url of customUrls) {
-    const custom = await grab(url);
-    if (custom) {
-      return { file: new File([custom], name, { type: 'image/png' }), via: 'custom' };
-    }
+  for (const { via, url } of fusionUrls(head, body)) {
+    const blob = await loadSprite(url, loaders);
+    if (blob) return { file: new File([blob], name, { type: 'image/png' }), via };
   }
-
-  // 2. Fallback to auto-generated sprites (configured URL + active CDN mirrors)
-  const autoUrls = [
-    fusionAutogenUrl(head, body),
-    `https://ifd-spaces.sfo2.cdn.digitaloceanspaces.com/generated/${head}.${body}.png`,
-    `https://fusioncalc.com/wp-content/themes/twentytwentyone/pokemon/autogen-fusion-sprites-master/Battlers/${head}/${head}.${body}.png`,
-  ];
-
-  for (const url of autoUrls) {
-    const auto = await grab(url);
-    if (auto) {
-      return { file: new File([auto], name, { type: 'image/png' }), via: 'autogen' };
-    }
-  }
-
-  throw new FusionError(
-    `Couldn’t get a fusion picture for #${head} + #${body}. Check you’re online and try again — or add a picture yourself.`
-  );
+  throw new FusionError(`Couldn’t get a fusion picture for #${head} + #${body}. Check you’re online and try again — or add a picture yourself.`);
 }
 
-/** The fusion of two Pokémon (head number, then body number) as a local file; the fan-made sprite if there is one. Cached for this session. */
+const cache = new Map<string, Promise<FusionPicture>>();
+
+/** The fusion of two Pokémon (head number, then body number) as a local file, from the first source that has it. Cached for this session. */
 export function fetchFusion(head: number, body: number): Promise<FusionPicture> {
   const key = `${head}.${body}`;
   let p = cache.get(key);
   if (!p) {
-    p = download(head, body);
+    p = downloadFusion(head, body);
     cache.set(key, p);
     p.catch(() => cache.delete(key)); // a failed try can be retried
   }

@@ -62,12 +62,22 @@ export function pickDex(gen: number, count: number, used: Iterable<number> = [],
 
 /** The fusion sprites cover Pokédex numbers 1–251 (Gen 1 and 2) here. */
 export const FUSION_MAX = 251;
-/** Fan-made sprites for a pairing (the head's number, then the body's), where an artist has drawn one. */
-export const FUSION_CUSTOM_BASE = 'https://raw.githubusercontent.com/Aegide/custom-fusion-sprites/main/CustomBattlers';
-/** Auto-generated sprites: every pairing has one, so this is the fallback. */
-export const FUSION_AUTOGEN_BASE = 'https://raw.githubusercontent.com/Aegide/autogen-fusion-sprites/master/Battlers';
-export const fusionCustomUrl = (head: number, body: number): string => `${FUSION_CUSTOM_BASE}/${head}.${body}.png`;
-export const fusionAutogenUrl = (head: number, body: number): string => `${FUSION_AUTOGEN_BASE}/${head}/${head}.${body}.png`;
+/**
+ * Where fusion pictures come from, tried in this order until one loads (the head's number, then the body's):
+ *   custom    – a fan-made sprite, where an artist has drawn that pairing;
+ *   generated – the auto-generated sprite, which exists for every pairing;
+ *   gitlab    – the Infinite Fusion fan-sprite repository, as a last resort.
+ */
+export const FUSION_SPRITE_SOURCES = [
+  { via: 'custom', url: (head: number, body: number) => `https://ifd-spaces.sfo2.cdn.digitaloceanspaces.com/custom/${head}.${body}.png` },
+  { via: 'generated', url: (head: number, body: number) => `https://ifd-spaces.sfo2.cdn.digitaloceanspaces.com/generated/${head}.${body}.png` },
+  { via: 'gitlab', url: (head: number, body: number) => `https://gitlab.com/pokemoninfinitefusion/customsprites/-/raw/master/CustomBattlers/${head}.${body}.png` },
+] as const;
+/** The addresses to try for a pairing, in order. */
+export const fusionUrls = (head: number, body: number): { via: (typeof FUSION_SPRITE_SOURCES)[number]['via']; url: string }[] =>
+  FUSION_SPRITE_SOURCES.map((s) => ({ via: s.via, url: s.url(head, body) }));
+/** When "Fill N rounds" can't load a random pair's pictures, how many other random pairs it tries per round before giving up. */
+export const FUSION_RETRIES = 15;
 /** File name for a fetched fusion picture, e.g. "Fusion 6.143.png". */
 export const fusionName = (head: number, body: number): string => `Fusion ${head}.${body}.png`;
 /** A whole number from 1 to 251, or null. */

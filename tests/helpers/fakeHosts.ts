@@ -14,18 +14,37 @@ export const CORS = { 'access-control-allow-origin': '*' };
 
 const stats = (id: number) => ({ weight: 100 + ((id * 37) % 900), height: 3 + ((id * 11) % 40), speed: 20 + ((id * 13) % 100), attack: 30 + ((id * 17) % 90) });
 
-export async function fakeHosts(page: Page) {
+/** What a stand-in sprite host does for a request: send the picture, say it isn't there (404), fail (500), or drop the connection. */
+export type FusionReply = 'ok' | 'missing' | 'error' | 'abort';
+/** Decide each sprite request: which pairing, which source, and how many times this exact address has been asked for so far (1 = first). */
+export type FusionRule = (head: number, body: number, via: 'custom' | 'generated' | 'gitlab', nth: number) => FusionReply;
+/** Default: a fan-made sprite exists only for some pairings; the generated one exists for all. */
+export const defaultFusionRule: FusionRule = (h, b, via) => (via === 'custom' ? (hasFanSprite(h, b) ? 'ok' : 'missing') : 'ok');
+
+export async function fakeHosts(page: Page, opts: { fusion?: FusionRule } = {}) {
   const asked: string[] = [];
+  const rule = opts.fusion ?? defaultFusionRule;
+  const seen = new Map<string, number>();
+  const sprite = (via: 'custom' | 'generated' | 'gitlab') => async (route: import('@playwright/test').Route) => {
+    const url = route.request().url();
+    asked.push(url);
+    const m = url.match(/(\d+)\.(\d+)\.png$/);
+    if (!m) return route.fulfill({ status: 404, body: 'Not Found', headers: CORS });
+    const nth = (seen.get(url) ?? 0) + 1;
+    seen.set(url, nth);
+    const reply = rule(Number(m[1]), Number(m[2]), via, nth);
+    if (reply === 'abort') return route.abort('failed');
+    if (reply === 'missing') return route.fulfill({ status: 404, body: '404: Not Found', headers: CORS });
+    if (reply === 'error') return route.fulfill({ status: 500, body: 'oops', headers: CORS });
+    return route.fulfill({ status: 200, path: f(via === 'generated' ? 'fusion-auto.png' : 'fusion-custom.png'), headers: { 'content-type': 'image/png', ...CORS } });
+  };
+  await page.route(/^https:\/\/ifd-spaces\.sfo2\.cdn\.digitaloceanspaces\.com\/custom\//, sprite('custom'));
+  await page.route(/^https:\/\/ifd-spaces\.sfo2\.cdn\.digitaloceanspaces\.com\/generated\//, sprite('generated'));
+  await page.route(/^https:\/\/gitlab\.com\/pokemoninfinitefusion\/customsprites\//, sprite('gitlab'));
   await page.route('https://raw.githubusercontent.com/**', async (route) => {
     const url = route.request().url();
     asked.push(url);
     if (/\/cries\//.test(url)) return route.fulfill({ status: 200, path: f('cry.ogg'), headers: { 'content-type': 'audio/ogg', ...CORS } });
-    // Fusion sprites: a fan-made one exists only for some pairings (the others fall back to the auto-generated picture).
-    const custom = url.match(/Aegide\/custom-fusion-sprites\/main\/CustomBattlers\/(\d+)\.(\d+)\.png$/);
-    if (custom) return hasFanSprite(Number(custom[1]), Number(custom[2]))
-      ? route.fulfill({ status: 200, path: f('fusion-custom.png'), headers: { 'content-type': 'image/png', ...CORS } })
-      : route.fulfill({ status: 404, body: '404: Not Found', headers: CORS });
-    if (/Aegide\/autogen-fusion-sprites\/master\/Battlers\/(\d+)\/\1\.(\d+)\.png$/.test(url)) return route.fulfill({ status: 200, path: f('fusion-auto.png'), headers: { 'content-type': 'image/png', ...CORS } });
     const m = url.match(/official-artwork\/((?:shiny\/)?)(\d+)\.png$/);
     if (!m) return route.fulfill({ status: 404, body: 'Not Found', headers: CORS });
     const file = m[1] ? 'creature-shiny.png' : ['creature.png', 'creature-blue.png', 'creature-pink.png'][Number(m[2]) % 3];

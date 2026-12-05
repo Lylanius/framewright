@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createProject } from '../../src/core/defaults';
 import {
-  fusionAutogenUrl, fusionCustomUrl, fusionKey, fusionName, FUSION_MAX, parseFusionId, pickFusionPairs,
+  FUSION_MAX, FUSION_RETRIES, fusionKey, fusionName, fusionUrls, parseFusionId, pickFusionPairs,
 } from '../../src/core/pokedex';
 import { socialCaption } from '../../src/core/pokeExtras';
 import {
@@ -9,7 +9,7 @@ import {
   type QuizOptions, type QuizRound,
 } from '../../src/core/quiz';
 import type { Clip, MediaItem } from '../../src/core/types';
-import { fetchFusion } from '../../src/ui/fusionFetch';
+import { downloadFusion, fetchAsBlob, fetchFusion, loadSprite, type BlobTry, type SpriteLoaders } from '../../src/ui/fusionFetch';
 
 const pic = (i: number, w = 288, h = 288): MediaItem => ({ id: `p${i}`, name: `p${i}`, kind: 'image', mimeType: 'image/png', size: 0, duration: 0, width: w, height: h, hasAudio: false, fingerprint: `p${i}`, importedAt: 0 });
 const proj = (w = 1080, h = 1920) => createProject('t', { width: w, height: h, fps: 30, background: '#000', sampleRate: 48000 });
@@ -33,11 +33,16 @@ describe('the kind and its defaults', () => {
 });
 
 describe('fusion picture addresses and numbers', () => {
-  it('builds the fan-made and auto-generated addresses from the head and body numbers', () => {
-    expect(fusionCustomUrl(6, 143)).toBe('https://raw.githubusercontent.com/Aegide/custom-fusion-sprites/main/CustomBattlers/6.143.png');
-    expect(fusionAutogenUrl(6, 143)).toBe('https://raw.githubusercontent.com/Aegide/autogen-fusion-sprites/master/Battlers/6/6.143.png');
+  it('lists the three sources, in order, with the head’s number first', () => {
+    expect(fusionUrls(6, 143)).toEqual([
+      { via: 'custom', url: 'https://ifd-spaces.sfo2.cdn.digitaloceanspaces.com/custom/6.143.png' },
+      { via: 'generated', url: 'https://ifd-spaces.sfo2.cdn.digitaloceanspaces.com/generated/6.143.png' },
+      { via: 'gitlab', url: 'https://gitlab.com/pokemoninfinitefusion/customsprites/-/raw/master/CustomBattlers/6.143.png' },
+    ]);
+    expect(fusionUrls(143, 6)[0].url).toBe('https://ifd-spaces.sfo2.cdn.digitaloceanspaces.com/custom/143.6.png');
     expect(fusionName(6, 143)).toBe('Fusion 6.143.png');
     expect(fusionKey(6, 143)).toBe(6143);
+    expect(FUSION_RETRIES).toBe(15);
   });
   it('accepts only whole numbers from 1 to 251', () => {
     expect([parseFusionId('1'), parseFusionId(' #251 '), parseFusionId('252'), parseFusionId('0'), parseFusionId('abc'), parseFusionId('')]).toEqual([1, 251, null, null, null, null]);
@@ -192,33 +197,45 @@ describe('the video', () => {
 
 describe('fetching a fusion picture', () => {
   const png = () => new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
+  const pngBlob = () => new Blob([png()], { type: 'image/png' });
   afterEach(() => { vi.unstubAllGlobals(); });
-  const stub = (handler: (url: string) => Response | Promise<Response> | 'throw') => {
+  const urls = (h: number, b: number) => fusionUrls(h, b).map((x) => x.url);
+
+  // --- the order of the sources, with the real downloader and a stand-in for fetch ---
+  const stub = (handler: (url: string) => Response | 'throw') => {
     const calls: string[] = [];
     vi.stubGlobal('fetch', vi.fn(async (url: string) => { calls.push(url); const r = handler(url); if (r === 'throw') throw new TypeError('network'); return r; }));
     return calls;
   };
-  it('uses the fan-made sprite when there is one, and never asks for the auto-generated one', async () => {
+  const noImage: SpriteLoaders['image'] = async () => null;
+  // The real byte-fetching code, with the image-element fallback switched off, so only the order of sources is under test.
+  const viaBlobOnly = (_h?: number, _b?: number): SpriteLoaders => ({ blob: fetchAsBlob, image: noImage });
+
+  it('uses the fan-made sprite when there is one, and asks for nothing else', async () => {
     const calls = stub(() => new Response(png(), { status: 200 }));
-    const got = await fetchFusion(1, 2);
+    const got = await downloadFusion(1, 2, viaBlobOnly(1, 2));
     expect(got.via).toBe('custom');
     expect(got.file.name).toBe('Fusion 1.2.png');
     expect(got.file.type).toBe('image/png');
-    expect(calls).toEqual([fusionCustomUrl(1, 2)]);
+    expect(calls).toEqual([urls(1, 2)[0]]);
   });
-  it('falls back to the auto-generated sprite when the fan-made one is missing (404) or the request fails', async () => {
-    let calls = stub((u) => (u.includes('custom-fusion') ? new Response('404: Not Found', { status: 404 }) : new Response(png(), { status: 200 })));
-    expect((await fetchFusion(3, 4)).via).toBe('autogen');
-    expect(calls).toEqual([fusionCustomUrl(3, 4), fusionAutogenUrl(3, 4)]);
-    calls = stub((u) => (u.includes('custom-fusion') ? 'throw' : new Response(png(), { status: 200 })));
-    expect((await fetchFusion(5, 6)).via).toBe('autogen');
-    expect(calls).toHaveLength(2);
+  it('goes to the second source when the first has no such picture, then to the third', async () => {
+    let calls = stub((u) => (u.includes('/custom/') ? new Response('404: Not Found', { status: 404 }) : new Response(png(), { status: 200 })));
+    expect((await downloadFusion(3, 4, viaBlobOnly(3, 4))).via).toBe('generated');
+    expect(calls).toEqual([urls(3, 4)[0], urls(3, 4)[1]]);
+    calls = stub((u) => (u.includes('digitaloceanspaces') ? new Response('404', { status: 404 }) : new Response(png(), { status: 200 })));
+    expect((await downloadFusion(5, 6, viaBlobOnly(5, 6))).via).toBe('gitlab');
+    expect(calls).toEqual(urls(5, 6));
   });
-  it('does not accept something that isn’t a picture as a sprite', async () => {
-    stub((u) => (u.includes('custom-fusion') ? new Response('<html>sign in</html>', { status: 200 }) : new Response(png(), { status: 200 })));
-    expect((await fetchFusion(7, 8)).via).toBe('autogen');
+  it('treats a failed request or a server error like a missing picture and moves on', async () => {
+    stub((u) => (u.includes('/custom/') ? 'throw' : u.includes('/generated/') ? new Response('oops', { status: 500 }) : new Response(png(), { status: 200 })));
+    expect((await downloadFusion(7, 8, viaBlobOnly(7, 8))).via).toBe('gitlab');
   });
-  it('explains plainly when neither has it, and lets you try again later', async () => {
+  it('does not accept something that isn’t a picture', async () => {
+    stub((u) => (u.includes('/custom/') ? new Response('<html>sign in</html>', { status: 200 }) : new Response(png(), { status: 200 })));
+    expect((await downloadFusion(7, 9, viaBlobOnly())).via).toBe('generated');
+  });
+  it('explains plainly when none of the three has it, and lets you try again later', async () => {
     stub(() => new Response('nope', { status: 404 }));
     await expect(fetchFusion(9, 10)).rejects.toThrow(/Couldn’t get a fusion picture for #9 \+ #10/);
     stub(() => new Response(png(), { status: 200 }));
@@ -228,5 +245,49 @@ describe('fetching a fusion picture', () => {
     const calls = stub(() => new Response(png(), { status: 200 }));
     await fetchFusion(11, 12); await fetchFusion(11, 12);
     expect(calls).toHaveLength(1);
+  });
+
+  // --- blob first, image second ---
+  describe('bytes first, then an image element', () => {
+    const make = (blob: BlobTry | ((n: number) => BlobTry), image: Blob | null = null) => {
+      const log: string[] = [];
+      let n = 0;
+      const loaders: SpriteLoaders = {
+        blob: async (u) => { log.push(`blob ${u}`); n++; return typeof blob === 'function' ? blob(n) : blob; },
+        image: async (u) => { log.push(`image ${u}`); return image; },
+      };
+      return { loaders, log };
+    };
+    it('does not touch the image fallback when the bytes load', async () => {
+      const { loaders, log } = make({ blob: pngBlob() });
+      expect(await loadSprite('u', loaders)).not.toBeNull();
+      expect(log).toEqual(['blob u']);
+    });
+    it('falls back to an image element when the bytes can’t be fetched', async () => {
+      const { loaders, log } = make({ failed: true }, pngBlob());
+      expect(await loadSprite('u', loaders)).not.toBeNull();
+      expect(log).toEqual(['blob u', 'image u']);
+    });
+    it('does not bother with the image when the picture simply isn’t there (404)', async () => {
+      const { loaders, log } = make({ missing: true }, pngBlob());
+      expect(await loadSprite('u', loaders)).toBeNull();
+      expect(log).toEqual(['blob u']);
+    });
+    it('gives up on that address when the image fails too, and the next source is tried', async () => {
+      const log: string[] = [];
+      const loaders: SpriteLoaders = {
+        blob: async (u) => { log.push(`blob ${u}`); return u.includes('/custom/') ? { failed: true } : { blob: pngBlob() }; },
+        image: async (u) => { log.push(`image ${u}`); return null; },
+      };
+      const got = await downloadFusion(20, 21, loaders);
+      expect(got.via).toBe('generated');
+      expect(log).toEqual([`blob ${urls(20, 21)[0]}`, `image ${urls(20, 21)[0]}`, `blob ${urls(20, 21)[1]}`]);
+    });
+    it('uses the picture the image element produced when only that way works', async () => {
+      const { loaders } = make({ failed: true }, pngBlob());
+      const got = await downloadFusion(22, 23, loaders);
+      expect(got.via).toBe('custom');
+      expect(got.file.size).toBe(pngBlob().size);
+    });
   });
 });
