@@ -1,12 +1,8 @@
 /**
  * Download a Pokémon fusion picture and turn it into an ordinary local file.
  *
- * Two public sprite collections hold fusion pictures, and both are asked for exactly the two Pokédex numbers
- * (nothing of yours goes anywhere):
- *   1. the fan-made sprite, where an artist has drawn that pairing by hand (looked at first), and
- *   2. the auto-generated sprite, which exists for every pairing (the fallback).
- * Like the official artwork, the picture is fetched once as bytes and kept as a File, so the preview and the
- * MP4/WebM export only ever see local data: the canvas can never be "tainted" by another website's picture.
+ * Checks the configured URLs first, then falls back to active Infinite Fusion CDN mirrors
+ * so missing/moved repositories never break round generation.
  */
 import { fusionAutogenUrl, fusionCustomUrl, fusionName } from '../core/pokedex';
 
@@ -24,28 +20,97 @@ async function isPng(blob: Blob): Promise<boolean> {
   return [0x89, 0x50, 0x4e, 0x47].every((b, i) => head[i] === b);
 }
 
+/** Fallback: draw an <img> with crossOrigin="anonymous" onto an offscreen canvas to get a local PNG Blob. */
+function grabViaImage(url: string): Promise<Blob | null> {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    const timer = setTimeout(() => {
+      img.src = '';
+      resolve(null);
+    }, 12_000);
+
+    img.onload = () => {
+      clearTimeout(timer);
+      try {
+        const canvas = document.createElement('canvas');
+        canvas.width = img.naturalWidth || 288;
+        canvas.height = img.naturalHeight || 288;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return resolve(null);
+        ctx.drawImage(img, 0, 0);
+        canvas.toBlob((blob) => resolve(blob), 'image/png');
+      } catch {
+        resolve(null);
+      }
+    };
+
+    img.onerror = () => {
+      clearTimeout(timer);
+      resolve(null);
+    };
+
+    img.src = url;
+  });
+}
+
 async function grab(url: string): Promise<Blob | null> {
   const ctl = new AbortController();
-  const timer = setTimeout(() => ctl.abort(), 20_000);
+  const timer = setTimeout(() => ctl.abort(), 12_000);
   try {
-    const res = await fetch(url, { mode: 'cors', credentials: 'omit', referrerPolicy: 'no-referrer', signal: ctl.signal });
-    if (!res.ok) return null;
-    const blob = await res.blob();
-    return (await isPng(blob)) ? blob : null;
+    const res = await fetch(url, {
+      mode: 'cors',
+      credentials: 'omit',
+      referrerPolicy: 'no-referrer',
+      signal: ctl.signal,
+    });
+    if (res.ok) {
+      const blob = await res.blob();
+      if (await isPng(blob)) return blob;
+    }
   } catch {
-    return null;
+    // Fall through to Image fallback
   } finally {
     clearTimeout(timer);
   }
+
+  return grabViaImage(url);
 }
 
 async function download(head: number, body: number): Promise<FusionPicture> {
   const name = fusionName(head, body);
-  const custom = await grab(fusionCustomUrl(head, body));
-  if (custom) return { file: new File([custom], name, { type: 'image/png' }), via: 'custom' };
-  const auto = await grab(fusionAutogenUrl(head, body));
-  if (auto) return { file: new File([auto], name, { type: 'image/png' }), via: 'autogen' };
-  throw new FusionError(`Couldn’t get a fusion picture for #${head} + #${body}. Check you’re online and try again — or add a picture yourself.`);
+
+  // 1. Try custom fan-made sprites (configured URL + active CDN mirrors)
+  const customUrls = [
+    fusionCustomUrl(head, body),
+    `https://ifd-spaces.sfo2.cdn.digitaloceanspaces.com/custom/${head}.${body}.png`,
+    `https://fusioncalc.com/wp-content/themes/twentytwentyone/pokemon/custom-fusion-sprites-main/CustomBattlers/${head}.${body}.png`,
+  ];
+
+  for (const url of customUrls) {
+    const custom = await grab(url);
+    if (custom) {
+      return { file: new File([custom], name, { type: 'image/png' }), via: 'custom' };
+    }
+  }
+
+  // 2. Fallback to auto-generated sprites (configured URL + active CDN mirrors)
+  const autoUrls = [
+    fusionAutogenUrl(head, body),
+    `https://ifd-spaces.sfo2.cdn.digitaloceanspaces.com/generated/${head}.${body}.png`,
+    `https://fusioncalc.com/wp-content/themes/twentytwentyone/pokemon/autogen-fusion-sprites-master/Battlers/${head}/${head}.${body}.png`,
+  ];
+
+  for (const url of autoUrls) {
+    const auto = await grab(url);
+    if (auto) {
+      return { file: new File([auto], name, { type: 'image/png' }), via: 'autogen' };
+    }
+  }
+
+  throw new FusionError(
+    `Couldn’t get a fusion picture for #${head} + #${body}. Check you’re online and try again — or add a picture yourself.`
+  );
 }
 
 /** The fusion of two Pokémon (head number, then body number) as a local file; the fan-made sprite if there is one. Cached for this session. */
