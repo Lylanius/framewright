@@ -22,7 +22,7 @@ import { Icon } from './components/Icon';
 import { makeDetailFiles } from './detailFakes';
 import { GenFill, type FillChoice } from './GenFill';
 import { dexEntry, evolutionTable, fetchCry, pokeInfo, species, typeTable } from './pokeapi';
-import { fetchFusion, type FusionSource } from './fusionFetch';
+import { FusionError, fetchFusion, type FusionSource } from './fusionFetch';
 import { fetchArtwork } from './pokedexFetch';
 import { suggestFocus } from './quizFocus';
 import { makeFakes } from './shinyFakes';
@@ -290,11 +290,15 @@ export function ShinyRounds({ kind = 'shiny', rounds, setRounds, firstRound, onA
    * (never one already tried or already in a round) — up to FUSION_RETRIES times per round — instead of showing an error.
    */
   const fetchFusionWithRetries = async (r: ShinyDraft, i: number, taken: Set<number>) => {
-    let head = Number(r.dex[0]), body = Number(r.dex[1]), lastError = '';
+    let head = Number(r.dex[0]), body = Number(r.dex[1]), lastError = '', blockedInARow = 0;
     for (let retry = 0; ; retry++) {
       taken.add(fusionKey(head, body));
-      try { await loadFusionInto(r, head, body); return; } catch (e) { lastError = (e as Error).message; }
-      if (retry >= FUSION_RETRIES || (typeof navigator !== 'undefined' && navigator.onLine === false)) break;
+      try { await loadFusionInto(r, head, body); return; } catch (e) {
+        lastError = (e as Error).message;
+        // "Not found" is worth another pairing; "blocked / unreachable" three times running means another pairing won't help either.
+        blockedInARow = e instanceof FusionError && e.blocked ? blockedInARow + 1 : 0;
+      }
+      if (retry >= FUSION_RETRIES || blockedInARow >= 3 || (typeof navigator !== 'undefined' && navigator.onLine === false)) break;
       const [next] = pickFusionPairs(1, taken);
       if (!next) break;
       head = next.head; body = next.body;

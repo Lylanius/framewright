@@ -9,7 +9,7 @@ import {
   type QuizOptions, type QuizRound,
 } from '../../src/core/quiz';
 import type { Clip, MediaItem } from '../../src/core/types';
-import { downloadFusion, fetchAsBlob, fetchFusion, loadSprite, type BlobTry, type SpriteLoaders } from '../../src/ui/fusionFetch';
+import { downloadFusion, fetchAsBlob, fetchFusion, FusionError, loadSprite, type BlobTry, type SpriteLoaders } from '../../src/ui/fusionFetch';
 
 const pic = (i: number, w = 288, h = 288): MediaItem => ({ id: `p${i}`, name: `p${i}`, kind: 'image', mimeType: 'image/png', size: 0, duration: 0, width: w, height: h, hasAudio: false, fingerprint: `p${i}`, importedAt: 0 });
 const proj = (w = 1080, h = 1920) => createProject('t', { width: w, height: h, fps: 30, background: '#000', sampleRate: 48000 });
@@ -237,7 +237,7 @@ describe('fetching a fusion picture', () => {
   });
   it('explains plainly when none of the three has it, and lets you try again later', async () => {
     stub(() => new Response('nope', { status: 404 }));
-    await expect(fetchFusion(9, 10)).rejects.toThrow(/Couldn’t get a fusion picture for #9 \+ #10/);
+    await expect(fetchFusion(9, 10)).rejects.toThrow(/Couldn’t get a fusion picture for #9 \+ #10 — fan-made: not found; generated: not found; GitLab: not found\./);
     stub(() => new Response(png(), { status: 200 }));
     expect((await fetchFusion(9, 10)).via).toBe('custom'); // the failure wasn't cached
   });
@@ -260,23 +260,23 @@ describe('fetching a fusion picture', () => {
     };
     it('does not touch the image fallback when the bytes load', async () => {
       const { loaders, log } = make({ blob: pngBlob() });
-      expect(await loadSprite('u', loaders)).not.toBeNull();
+      expect('blob' in (await loadSprite('u', loaders))).toBe(true);
       expect(log).toEqual(['blob u']);
     });
     it('falls back to an image element when the bytes can’t be fetched', async () => {
-      const { loaders, log } = make({ failed: true }, pngBlob());
-      expect(await loadSprite('u', loaders)).not.toBeNull();
+      const { loaders, log } = make({ failed: true, why: 'x' }, pngBlob());
+      expect('blob' in (await loadSprite('u', loaders))).toBe(true);
       expect(log).toEqual(['blob u', 'image u']);
     });
     it('does not bother with the image when the picture simply isn’t there (404)', async () => {
       const { loaders, log } = make({ missing: true }, pngBlob());
-      expect(await loadSprite('u', loaders)).toBeNull();
+      expect(await loadSprite('u', loaders)).toMatchObject({ missing: true });
       expect(log).toEqual(['blob u']);
     });
     it('gives up on that address when the image fails too, and the next source is tried', async () => {
       const log: string[] = [];
       const loaders: SpriteLoaders = {
-        blob: async (u) => { log.push(`blob ${u}`); return u.includes('/custom/') ? { failed: true } : { blob: pngBlob() }; },
+        blob: async (u) => { log.push(`blob ${u}`); return u.includes('/custom/') ? { failed: true, why: 'x' } : { blob: pngBlob() }; },
         image: async (u) => { log.push(`image ${u}`); return null; },
       };
       const got = await downloadFusion(20, 21, loaders);
@@ -284,10 +284,26 @@ describe('fetching a fusion picture', () => {
       expect(log).toEqual([`blob ${urls(20, 21)[0]}`, `image ${urls(20, 21)[0]}`, `blob ${urls(20, 21)[1]}`]);
     });
     it('uses the picture the image element produced when only that way works', async () => {
-      const { loaders } = make({ failed: true }, pngBlob());
+      const { loaders } = make({ failed: true, why: 'x' }, pngBlob());
       const got = await downloadFusion(22, 23, loaders);
       expect(got.via).toBe('custom');
       expect(got.file.size).toBe(pngBlob().size);
+    });
+  });
+
+  describe('saying why when nothing loads', () => {
+    it('names what happened at each source, and says “blocked” only when it wasn’t a plain not-found', async () => {
+      const blockedOnes: SpriteLoaders = { blob: async () => ({ failed: true, why: 'couldn’t be reached' }), image: noImage };
+      const err = (await downloadFusion(164, 199, blockedOnes).catch((e) => e)) as FusionError;
+      expect(err).toBeInstanceOf(FusionError);
+      expect(err.message).toBe('Couldn’t get a fusion picture for #164 + #199 — fan-made: couldn’t be reached; generated: couldn’t be reached; GitLab: couldn’t be reached.');
+      expect(err.blocked).toBe(true);
+      const missingOnes: SpriteLoaders = { blob: async () => ({ missing: true }), image: noImage };
+      expect(((await downloadFusion(1, 2, missingOnes).catch((e) => e)) as FusionError).blocked).toBe(false);
+      const mixed: SpriteLoaders = { blob: async (u) => (u.includes('gitlab') ? { failed: true, why: 'server error 500' } : { missing: true }), image: noImage };
+      const m = (await downloadFusion(1, 2, mixed).catch((e) => e)) as FusionError;
+      expect(m.message).toMatch(/fan-made: not found; generated: not found; GitLab: server error 500\./);
+      expect(m.blocked).toBe(true);
     });
   });
 });

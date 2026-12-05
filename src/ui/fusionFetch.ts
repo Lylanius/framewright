@@ -16,7 +16,19 @@ import { fusionName, fusionUrls } from '../core/pokedex';
 export type FusionSource = 'custom' | 'generated' | 'gitlab';
 export interface FusionPicture { file: File; via: FusionSource }
 
-export class FusionError extends Error {}
+/** Plain-words reasons a source didn't give a picture. */
+export const WHY = {
+  missing: 'not found',
+  unreachable: 'couldn’t be reached (offline, or the site doesn’t let other websites load its pictures)',
+  notPicture: 'sent something that isn’t a picture',
+  server: (code: number) => `server error ${code}`,
+} as const;
+const SOURCE_LABEL: Record<FusionSource, string> = { custom: 'fan-made', generated: 'generated', gitlab: 'GitLab' };
+
+export class FusionError extends Error {
+  /** True when no source simply said "not found" — i.e. the sources look blocked or unreachable from here, so another pairing won't help. */
+  constructor(message: string, readonly blocked = false) { super(message); }
+}
 
 const TIMEOUT = 20_000;
 
@@ -28,7 +40,7 @@ async function isPng(blob: Blob): Promise<boolean> {
 }
 
 /** What happened when a picture was asked for as bytes: it came, it isn't there (404/410), or something went wrong. */
-export type BlobTry = { blob: Blob } | { missing: true } | { failed: true };
+export type BlobTry = { blob: Blob } | { missing: true } | { failed: true; why: string };
 
 /** Way 1: ask for the bytes. */
 export async function fetchAsBlob(url: string): Promise<BlobTry> {
@@ -37,11 +49,11 @@ export async function fetchAsBlob(url: string): Promise<BlobTry> {
   try {
     const res = await fetch(url, { mode: 'cors', credentials: 'omit', referrerPolicy: 'no-referrer', signal: ctl.signal });
     if (res.status === 404 || res.status === 410) return { missing: true };
-    if (!res.ok) return { failed: true };
+    if (!res.ok) return { failed: true, why: WHY.server(res.status) };
     const blob = await res.blob();
-    return (await isPng(blob)) ? { blob } : { failed: true };
+    return (await isPng(blob)) ? { blob } : { failed: true, why: WHY.notPicture };
   } catch {
-    return { failed: true };
+    return { failed: true, why: WHY.unreachable };
   } finally {
     clearTimeout(timer);
   }
@@ -78,22 +90,30 @@ export function fetchAsImage(url: string): Promise<Blob | null> {
 export interface SpriteLoaders { blob: (url: string) => Promise<BlobTry>; image: (url: string) => Promise<Blob | null> }
 const LOADERS: SpriteLoaders = { blob: fetchAsBlob, image: fetchAsImage };
 
-/** One address: as bytes first; if that fails (not if the picture simply isn't there), as an image. Null if neither works. */
-export async function loadSprite(url: string, loaders: SpriteLoaders = LOADERS): Promise<Blob | null> {
+/** What loading one address gave: the picture, or why not (`missing` = the site says it has no such picture). */
+export type SpriteResult = { blob: Blob } | { why: string; missing: boolean };
+
+/** One address: as bytes first; if that fails (not if the picture simply isn't there), as an image. */
+export async function loadSprite(url: string, loaders: SpriteLoaders = LOADERS): Promise<SpriteResult> {
   const first = await loaders.blob(url);
-  if ('blob' in first) return first.blob;
-  if ('missing' in first) return null;
-  return loaders.image(url);
+  if ('blob' in first) return { blob: first.blob };
+  if ('missing' in first) return { why: WHY.missing, missing: true };
+  const viaImage = await loaders.image(url);
+  return viaImage ? { blob: viaImage } : { why: first.why, missing: false };
 }
 
-/** Try every source for a pairing in order; the first picture that loads wins. */
+/** Try every source for a pairing in order; the first picture that loads wins. If none does, the error says why for each. */
 export async function downloadFusion(head: number, body: number, loaders: SpriteLoaders = LOADERS): Promise<FusionPicture> {
   const name = fusionName(head, body);
+  const notes: string[] = [];
+  let blocked = false;
   for (const { via, url } of fusionUrls(head, body)) {
-    const blob = await loadSprite(url, loaders);
-    if (blob) return { file: new File([blob], name, { type: 'image/png' }), via };
+    const got = await loadSprite(url, loaders);
+    if ('blob' in got) return { file: new File([got.blob], name, { type: 'image/png' }), via };
+    notes.push(`${SOURCE_LABEL[via]}: ${got.why}`);
+    if (!got.missing) blocked = true;
   }
-  throw new FusionError(`Couldn’t get a fusion picture for #${head} + #${body}. Check you’re online and try again — or add a picture yourself.`);
+  throw new FusionError(`Couldn’t get a fusion picture for #${head} + #${body} — ${notes.join('; ')}.`, blocked);
 }
 
 const cache = new Map<string, Promise<FusionPicture>>();

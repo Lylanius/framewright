@@ -278,3 +278,19 @@ test('guess the fusion: Fill N rounds gives up politely after 15 retries, and a 
   await expect(page.locator('.toast', { hasText: /Couldn’t get a fusion picture for #1 \+ #2/ })).toBeVisible();
   expect(asked.filter((u) => u.startsWith(`${DO}/custom/`))).toHaveLength(1);
 });
+
+test('guess the fusion: when the sprite sites are blocked, it says so (with reasons) and stops after 3 pairs instead of 16', async ({ page, isMobile }) => {
+  test.skip(isMobile, 'desktop flow');
+  test.setTimeout(120_000);
+  const asked = await fakeHosts(page, { fusion: () => 'abort' }); // every request to the sprite sites fails outright
+  await openFusion(page);
+  await page.getByLabel('How many rounds', { exact: true }).selectOption('1');
+  await page.getByRole('button', { name: 'Fill 1 round' }).click();
+  const toast = page.locator('.toast', { hasText: /Round 1: couldn’t load a fusion picture/ });
+  await expect(toast).toBeVisible({ timeout: 60_000 });
+  await expect(toast).toContainText('fan-made: couldn’t be reached');
+  await expect(toast).toContainText('generated: couldn’t be reached');
+  await expect(toast).toContainText('GitLab: couldn’t be reached');
+  const pairs = new Set(asked.filter((u) => u.startsWith(`${DO}/custom/`)).map((u) => u.split('/').pop()));
+  expect(pairs.size).toBe(3);
+});
