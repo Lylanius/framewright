@@ -41,7 +41,7 @@ test('quiz-first: home leads with a new quiz video, and the quiz maker opens str
 
   // Only the quiz tools show; everything else is one tap away.
   const quizName = isMobile ? 'Quiz maker' : 'Quiz';
-  await expect(tabs(page, isMobile).getByRole('button')).toHaveText(isMobile ? [/Quiz maker/, /More tools/] : [/Quiz/, /More tools/]);
+  await expect(tabs(page, isMobile).getByRole('button')).toHaveText(isMobile ? [/Quiz maker/, /Pause/, /More tools/] : [/Quiz/, /Pause/, /More tools/]);
   await page.screenshot({ path: `test-results/quizfirst-editor-${shot}.png` });
   await press(page, isMobile, 'More tools');
   await expect(tabs(page, isMobile).getByRole('button', { name: 'Media', exact: true })).toBeVisible();

@@ -9,6 +9,7 @@ import { popOutPreview } from './popout';
 import { Inspector } from './Inspector';
 import { PanelContent, PANELS, Rail, SidePanel, usePanel } from './panels/SidePanel';
 import { QuizMaker } from './QuizMaker';
+import { PauseChallengeMaker } from './PauseChallengeMaker';
 import { Preview } from './Preview';
 import { usePublish } from './publisher/pubStore';
 import { useApp } from './store';
@@ -151,7 +152,7 @@ function MobileSheet() {
 }
 
 function MobileTabs() {
-  const { panel, setPanel, setMobileSheet, mobileSheet, selection, quizFirst, moreTools, setMoreTools, setQuizOpen } = useApp();
+  const { panel, setPanel, setMobileSheet, mobileSheet, selection, quizFirst, moreTools, setMoreTools, setQuizOpen, setPauseOpen } = useApp();
   const edit = selection.length === 1 && (
     <button className="edit" onClick={() => setMobileSheet('inspector')}><Icon name="adjust" size={20} />Edit</button>
   );
@@ -160,6 +161,7 @@ function MobileTabs() {
       <nav className="mobile-tabs few" aria-label="Tools">
         {edit}
         <button className="quiz-tab" onClick={() => setQuizOpen(true)}><Icon name="quiz" size={20} />Quiz maker</button>
+        <button className="quiz-tab" onClick={() => setPauseOpen(true)}><Icon name="target" size={20} />Pause</button>
         <button onClick={() => setMoreTools(true)}><Icon name="tools" size={20} />More tools</button>
       </nav>
     );
@@ -202,9 +204,11 @@ export function Editor() {
   const recorder = useApp((s) => s.recorder);
   const quizOpen = useApp((s) => s.quizOpen);
   const setQuizOpen = useApp((s) => s.setQuizOpen);
+  const pauseOpen = useApp((s) => s.pauseOpen);
+  const setPauseOpen = useApp((s) => s.setPauseOpen);
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
-      if (useApp.getState().exportOpen || useApp.getState().shortcutsOpen || useApp.getState().recorder || useApp.getState().quizOpen) return;
+      if (useApp.getState().exportOpen || useApp.getState().shortcutsOpen || useApp.getState().recorder || useApp.getState().quizOpen || useApp.getState().pauseOpen) return;
       handleShortcut(e);
     };
     window.addEventListener('keydown', k);
@@ -238,6 +242,7 @@ export function Editor() {
       {shortcutsOpen && <ShortcutsDialog />}
       {recorder && <RecorderDialog />}
       {quizOpen && <QuizMaker onClose={() => setQuizOpen(false)} />}
+      {pauseOpen && <PauseChallengeMaker onClose={() => setPauseOpen(false)} />}
     </div>
   );
 }

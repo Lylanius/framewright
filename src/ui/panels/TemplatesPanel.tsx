@@ -87,6 +87,7 @@ export function TemplatesPanel() {
   const refresh = () => savedTemplates().then(setMine);
   useEffect(() => { void refresh(); }, []);
   const setQuiz = useApp((s) => s.setQuizOpen);
+  const setPause = useApp((s) => s.setPauseOpen);
   const builtins = allBuiltins();
   const cats = [...new Set(builtins.map((b) => b.category))];
 
@@ -97,6 +98,13 @@ export function TemplatesPanel() {
           <h4><Icon name="templates" size={16} /><span>Quiz maker</span></h4>
           <p>“Guess who / guess what” rounds in one go: type the answers, pick the pictures, and it builds the background, reveal, countdown, green right answer and sounds.</p>
           <button className="btn primary" onClick={() => setQuiz(true)}><Icon name="plus" size={15} />Make a quiz</button>
+        </div>
+      )}
+      {project && (
+        <div className="ai-card quiz-card">
+          <h4><Icon name="target" size={16} /><span>Pause Challenge</span></h4>
+          <p>Proper Pokémon TCG cards cycling every few frames — pause on the target — or travelling through a red circle to stop in the ring. Your own anime pictures work too.</p>
+          <button className="btn primary" onClick={() => setPause(true)}><Icon name="plus" size={15} />Make a pause challenge</button>
         </div>
       )}
       {project && <SlotFiller />}
