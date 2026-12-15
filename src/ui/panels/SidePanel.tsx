@@ -252,11 +252,12 @@ export function SidePanel() {
 export function Rail() {
   const panel = usePanel();
   const setPanel = useApp((s) => s.setPanel);
-  const { quizFirst, moreTools, setMoreTools, setQuizOpen } = useApp();
+  const { quizFirst, moreTools, setMoreTools, setQuizOpen, setPauseOpen } = useApp();
   if (quizFirst && !moreTools) {
     return (
       <nav className="rail" aria-label="Tools">
         <button className="on" onClick={() => setQuizOpen(true)} title="Open the Quiz maker"><Icon name="quiz" size={19} /><span>Quiz</span></button>
+        <button onClick={() => setPauseOpen(true)} title="Open the Pause Challenge maker"><Icon name="target" size={19} /><span>Pause</span></button>
         <button onClick={() => setMoreTools(true)} title="Show all the other editing tools"><Icon name="tools" size={19} /><span>More tools</span></button>
       </nav>
     );

@@ -48,6 +48,11 @@ interface AppState {
   setQuizOpen(on: boolean): void;
   /** Start a new 9:16 project and open the Quiz maker on it. */
   newQuizProject(): Promise<void>;
+  /** The Pause Challenge maker window is open. */
+  pauseOpen: boolean;
+  setPauseOpen(on: boolean): void;
+  /** Start a new 9:16 project and open the Pause Challenge maker on it. */
+  newPauseProject(): Promise<void>;
   project: Project | null;
   history: HistoryState;
   selection: string[];
@@ -266,6 +271,13 @@ export const useApp = create<AppState>((set, get) => {
       await get().newProject(`Quiz · ${day}`, settingsFromPreset(FORMAT_PRESETS[0]));
       set({ panel: 'templates', quizOpen: true, mobileSheet: null });
     },
+    pauseOpen: false,
+    setPauseOpen(pauseOpen) { if (pauseOpen) get().player?.pause(); set({ pauseOpen }); },
+    async newPauseProject() {
+      const day = new Date().toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+      await get().newProject(`Pause challenge · ${day}`, settingsFromPreset(FORMAT_PRESETS[0]));
+      set({ panel: 'templates', pauseOpen: true, mobileSheet: null });
+    },
     project: null,
     history: emptyHistory(),
     selection: [],
@@ -349,7 +361,7 @@ export const useApp = create<AppState>((set, get) => {
       if (autosaveTimer) { clearTimeout(autosaveTimer); autosaveTimer = null; await get().saveNow(); }
       get().player?.pause();
       markSessionClosed();
-      set({ screen: 'home', project: null, selection: [], history: emptyHistory(), exportOpen: false, quizOpen: false, moreTools: false, mobileSheet: null });
+      set({ screen: 'home', project: null, selection: [], history: emptyHistory(), exportOpen: false, quizOpen: false, pauseOpen: false, moreTools: false, mobileSheet: null });
       await get().refreshSummaries();
     },
 

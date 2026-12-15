@@ -22,7 +22,7 @@ function ago(ts: number): string {
 }
 
 export function Home() {
-  const { summaries, storageOk, refreshSummaries, newProject, openProject, openProjectFile, duplicateProject, renameProject, removeProject, quizFirst, setQuizFirst, newQuizProject } = useApp();
+  const { summaries, storageOk, refreshSummaries, newProject, openProject, openProjectFile, duplicateProject, renameProject, removeProject, quizFirst, setQuizFirst, newQuizProject, newPauseProject } = useApp();
   const [custom, setCustom] = useState({ w: 1080, h: 1920, fps: 30 });
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
   const [renaming, setRenaming] = useState<string | null>(null);
@@ -104,9 +104,12 @@ export function Home() {
           <section className="quiz-hero" aria-label="Make a quiz video">
             <div className="grow">
               <h1>Make a quiz video</h1>
-              <p>Who’s that Pokémon?, Spot the real shiny, Spot the fake shiny, Odd one out and Detail detective — built as a 9:16 video for TikTok, Shorts and Reels.</p>
+              <p>Who’s that Pokémon?, Spot the real shiny, Odd one out, Detail detective — or a Pause Challenge with proper TCG cards. Built as a 9:16 video for TikTok, Shorts and Reels.</p>
             </div>
-            <button className="btn primary lg" onClick={() => void newQuizProject()}><Icon name="quiz" size={20} />New quiz video</button>
+            <div className="quiz-hero-actions">
+              <button className="btn primary lg" onClick={() => void newQuizProject()}><Icon name="quiz" size={20} />New quiz video</button>
+              <button className="btn lg" onClick={() => void newPauseProject()}><Icon name="target" size={20} />New pause challenge</button>
+            </div>
           </section>
           <details className="more-formats">
             <summary>Start a different kind of video</summary>
@@ -117,6 +120,13 @@ export function Home() {
         <>
           <h2>New project</h2>
           {formats}
+          <section className="quiz-hero" style={{ marginTop: 18 }} aria-label="Make a pause challenge">
+            <div className="grow">
+              <h1>Pause Challenge</h1>
+              <p>Proper Pokémon TCG cards cycling too fast to catch, or travelling through a red circle — pause on the target. Your own anime pictures work too.</p>
+            </div>
+            <button className="btn primary lg" onClick={() => void newPauseProject()}><Icon name="target" size={20} />New pause challenge</button>
+          </section>
         </>
       )}
 
